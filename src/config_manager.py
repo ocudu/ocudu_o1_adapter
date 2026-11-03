@@ -14,7 +14,7 @@ import json
 import logging
 import time
 import xml.etree.ElementTree as ET
-from typing import Any, Dict
+from typing import Any, Dict, List
 from xml.sax.saxutils import escape
 
 import ncclient
@@ -121,6 +121,8 @@ def build_template_context(raw_config, profile):
     ru_sdr_config = {}
     e2_config: Dict[str, Any] = {}
     du_config: Dict[str, Any] = {}
+    qos_by_5qi: Dict[str, Dict[str, Any]] = {}
+    srbs_config: List[Any] = []
 
     managed_element = raw_config.get("data", {}).get("ManagedElement", {})
     for func_key, ext_key in (
@@ -162,6 +164,12 @@ def build_template_context(raw_config, profile):
         buffer_pool = ext.get("ocudu_buffer_pool_extensions")
         if buffer_pool is not None:
             buffer_pool_config = buffer_pool
+        # The gNB reads one qos list; each function models only its own subsections of it,
+        # so merge the entries by five_qi. srbs exists on the DU only.
+        for entry in ensure_list(ext.get("qos")):
+            qos_by_5qi.setdefault(entry["five_qi"], {}).update(entry)
+        if "srbs" in ext:
+            srbs_config = ensure_list(ext["srbs"])
         # Each function brings its enable_*_e2 leaf; the shared RIC connection leaves sit on the
         # CU-CP when there is one (YANG 'when' removes them from DU/CU-UP), so a plain merge
         # yields the gNB 'e2' section.
@@ -239,6 +247,8 @@ def build_template_context(raw_config, profile):
         "ru_sdr_config": ru_sdr_config,
         "e2_config": e2_config,
         "du_config": du_config,
+        "qos_config": list(qos_by_5qi.values()),
+        "srbs_config": srbs_config,
         "f1ap_config": f1ap_config,
         "f1u_config": f1u_config,
     }

@@ -43,3 +43,13 @@ pcap:{% for channel, leaves in pcap_config.items() %}{% for k, v in leaves.items
 e2:{% for key, value in e2_config.items() if not key.startswith("@") %}
   {{ key }}: {{ value }}{% endfor %}
 {% endif %}
+{% macro tree(node, indent) %}{% for key, value in node.items() if not key.startswith("@") %}
+{{ " " * indent }}{{ key }}:{% if value is mapping %}{{ tree(value, indent + 2) }}{% elif value is none %} {}{% else %} {{ value }}{% endif %}{% endfor %}{% endmacro %}
+{% if qos_config %}
+qos:{% for entry in qos_config %}
+  -{{ tree(entry, 4) }}{% endfor %}
+{% endif %}
+{% if srbs_config %}
+srbs:{% for entry in srbs_config %}
+  -{{ tree(entry, 4) }}{% endfor %}
+{% endif %}
