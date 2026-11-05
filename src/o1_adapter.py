@@ -13,7 +13,7 @@ Usage:
     This module can be executed as a standalone script.
 """
 
-# pylint: disable=logging-fstring-interpolation
+# pylint: disable=logging-fstring-interpolation,too-many-lines
 
 import argparse
 import asyncio
@@ -182,7 +182,9 @@ async def try_connect(args, alarm_mgr):
         return None
 
 
-async def netconf_main(state: AppState, args, alarm_mgr, ru_forwarder=None, ves_messages=None):
+async def netconf_main(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    state: AppState, args, alarm_mgr, ru_forwarder=None, ves_messages=None, mplane_session=None
+):
     """
     Main loop for managing the NETCONF connection.
     """
@@ -206,6 +208,8 @@ async def netconf_main(state: AppState, args, alarm_mgr, ru_forwarder=None, ves_
                 args.ru_forward,
                 profile=args.profile,
                 ves=ves_messages,
+                mplane=mplane_session,
+                alarm_mgr=alarm_mgr,
             )
             worker = asyncio.create_task(writer.run(stop_event))
             writer.write_full_config(None)
@@ -409,7 +413,11 @@ async def orchestrator(args, alarm_mgr, ves_messages):
     run_netconf_main, run_ws_handler = du_facing_loops_enabled(args.profile, ru_forwarder is not None)
 
     await asyncio.gather(
-        netconf_main(state, args, alarm_mgr, ru_forwarder, ves_messages) if run_netconf_main else asyncio.sleep(0),
+        (
+            netconf_main(state, args, alarm_mgr, ru_forwarder, ves_messages, mplane_session)
+            if run_netconf_main
+            else asyncio.sleep(0)
+        ),
         ru_forwarder.run() if ru_forwarder else asyncio.sleep(0),
         mplane_session.run() if mplane_session else asyncio.sleep(0),
         ws_handler(state, args, alarm_mgr, pm_metrics) if run_ws_handler else asyncio.sleep(0),

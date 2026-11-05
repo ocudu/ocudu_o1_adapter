@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (C) 2021-2026 Software Radio Systems Limited
 # SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 # SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+# pylint: disable=too-many-lines
 
 """
 This module provides the RuConfig class that configures an O-RU over NETCONF/Mplane.
@@ -947,14 +948,8 @@ class RuConfig:  # pylint: disable=too-many-public-methods,too-many-instance-att
             ],
         }
 
-    def get_array_carriers_state(self, strict=False):
-        """Read tx/rx-array-carriers state — the carrier activation receipt.
-
-        Returns {carrier-name: state} from the operational datastore (state
-        is DISABLED/BUSY/READY per o-ran-uplane-conf); empty when the O-RU
-        exposes no carriers. strict=True re-raises retrieval failures so a
-        dead session is not mistaken for a carrier-less O-RU.
-        """
+    def get_array_carriers(self, strict=False):
+        """(group, carrier) for every tx/rx-array-carrier in the operational datastore (config + state)."""
         carrier_filter = (
             '<user-plane-configuration xmlns="urn:o-ran:uplane-conf:1.0">'
             "<tx-array-carriers/><rx-array-carriers/></user-plane-configuration>"
@@ -964,15 +959,49 @@ class RuConfig:  # pylint: disable=too-many-public-methods,too-many-instance-att
             or {}
         )
         uplane = data.get("user-plane-configuration") or {}
-        states = {}
-        for group in ("tx-array-carriers", "rx-array-carriers"):
-            for carrier in ensure_list(uplane.get(group)):
-                if carrier.get("name"):
-                    states[carrier["name"]] = carrier.get("state")
-        return states
+        return [
+            (group, carrier)
+            for group in ("tx-array-carriers", "rx-array-carriers")
+            for carrier in ensure_list(uplane.get(group))
+            if carrier.get("name")
+        ]
 
-    def wait_for_carriers_ready(self, timeout_s=120, poll_interval_s=5, strict=False):
-        """Poll array-carriers state until every carrier reports READY.
+    def get_array_carriers_state(self, strict=False):
+        """Read tx/rx-array-carriers state — the carrier activation receipt.
+
+        Returns {carrier-name: state} from the operational datastore (state
+        is DISABLED/BUSY/READY per o-ran-uplane-conf); empty when the O-RU
+        exposes no carriers. strict=True re-raises retrieval failures so a
+        dead session is not mistaken for a carrier-less O-RU.
+        """
+        return {carrier["name"]: carrier.get("state") for _, carrier in self.get_array_carriers(strict)}
+
+    def set_array_carriers_active(self, active, strict=True):
+        """Set the active leaf (INACTIVE, SLEEP or ACTIVE) of every exposed carrier not already at it.
+
+        Returns True when every carrier is now at it (an edit was sent, or none was needed), False
+        when nothing was sent because the role may not write o-ran-uplane-conf. A SLEEP carrier
+        only accepts a change to ACTIVE, so carriers already at the wanted value are left out of
+        the edit.
+        """
+        pending = [
+            (group, carrier["name"])
+            for group, carrier in self.get_array_carriers(strict)
+            if carrier.get("active") != active
+        ]
+        if not pending:
+            return True
+        rendered = {
+            "state": active,
+            "tx_carrier_names": [name for group, name in pending if group == "tx-array-carriers"],
+            "rx_carrier_names": [name for group, name in pending if group == "rx-array-carriers"],
+        }
+        return self._set_config_from_template(
+            "oran_uplane_carrier_active.xml", f"ORAN Uplane carriers {active}", rendered, module="o-ran-uplane-conf"
+        )
+
+    def wait_for_carriers_ready(self, timeout_s=120, poll_interval_s=5, strict=False, target="READY"):
+        """Poll array-carriers state until every carrier reports target (READY by default).
 
         The carrier state machine is asynchronous (DISABLED -> BUSY -> READY);
         an accepted activation edit is only an attempt — this readback is the
@@ -984,7 +1013,7 @@ class RuConfig:  # pylint: disable=too-many-public-methods,too-many-instance-att
         deadline = time.monotonic() + timeout_s
         while True:
             states = self.get_array_carriers_state(strict=strict)
-            if states and all(state == "READY" for state in states.values()):
+            if states and all(state == target for state in states.values()):
                 return states
             remaining = deadline - time.monotonic()
             if remaining <= 0:

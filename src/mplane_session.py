@@ -166,6 +166,8 @@ class MplaneSession:  # pylint: disable=too-many-instance-attributes
         self.phase = RuSessionState.DISCONNECTED
         self.command_session: Any = None
         self.notification_session: Any = None
+        # This cycle's RuConfig once its cycle handlers (provisioning) ran; None otherwise.
+        self.ru_config: Optional[RuConfig] = None
         self.stats = {
             "connect_cycles": 0,
             "supervision_notifications": 0,
@@ -270,6 +272,7 @@ class MplaneSession:  # pylint: disable=too-many-instance-attributes
                     # budget from a reset of its own.
                     fed, deadline, _ = await self._reset_watchdog(ru_config)
                 if fed:
+                    self.ru_config = ru_config
                     await self._listen(ru_config, stop_event, deadline)
             except (NCClientError, OSError, EOFError) as err:
                 # NCClientError is deliberately broad: RPC-reply timeouts and
@@ -280,6 +283,7 @@ class MplaneSession:  # pylint: disable=too-many-instance-attributes
                 # connect paths catch it, this is the backstop.
                 logging.warning("RU M-plane session failed: %s", err)
             finally:
+                self.ru_config = None
                 self._set_phase(RuSessionState.DISCONNECTED)
                 await asyncio.to_thread(self._close_sessions)
             if self._stopping(stop_event):

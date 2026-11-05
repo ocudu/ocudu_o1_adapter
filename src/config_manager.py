@@ -22,11 +22,14 @@ import xmltodict
 import yaml
 from deepdiff import DeepDiff
 from jinja2 import Environment, exceptions as jinja2_exceptions, FileSystemLoader
+from ncclient import NCClientError
 from ncclient.xml_ import to_ele
 
 import live_update
+from alarm_defs import AlarmId
 from netconf_to_yaml import (
     active_job_ids,
+    all_cells_energy_saving,
     extract_cell_config,
     extract_cells_config,
     extract_cucp_config,
@@ -41,6 +44,7 @@ from netconf_to_yaml import (
 )
 from remote_commands import WsRemoteCommands
 from ru_forwarder import forward_nodes_filter
+from ru_provisioner import PHASE_ACTIVE, PHASE_CARRIERS_NOT_READY, PHASE_ENERGY_SAVING
 from state import AppState
 from xml_utils import ensure_list
 
@@ -289,6 +293,7 @@ class ConfigManager:
     ]
     _CELL_SWITCH_TIMEOUT = 30  # seconds for a cell switch-off/on to complete
     _RESTART_WAIT = 60  # seconds a change waits for the restart an earlier change asked for
+    _CARRIER_SWITCH_TIMEOUT = 120  # seconds for the O-RU carriers to settle; the latency depends on the O-RU
 
     def __init__(
         self,
@@ -300,6 +305,8 @@ class ConfigManager:
         ru_forward_enabled,
         profile="gnb",
         ves=None,
+        mplane=None,
+        alarm_mgr=None,
     ):
         # execute the base constructor
         self.netconf_manager = netconf_manager
@@ -314,6 +321,8 @@ class ConfigManager:
         self._profile = profile
         self._filter_xml = None
         self._ves = ves
+        self._mplane = mplane  # MplaneSession when this adapter manages the O-RU, else None
+        self._alarm_mgr = alarm_mgr
         self._ws_connects_seen = 0
 
     def _build_filter_xml(self):
@@ -488,13 +497,16 @@ class ConfigManager:
 
         if "CESManagementFunction" in str(diff):
             await self._switch_energy_saving_cells(
-                extract_energy_saving_cells(self.last_config), extract_energy_saving_cells(raw_config)
+                extract_energy_saving_cells(self.last_config),
+                extract_energy_saving_cells(raw_config),
+                all_cells_energy_saving(raw_config),
             )
 
-    async def _switch_energy_saving_cells(self, old_cells, new_cells):
+    async def _switch_energy_saving_cells(self, old_cells, new_cells, carriers_off):
         """Switch off (toBeEnergySaving) or on every cell whose energySavingControl changed.
 
         A removed CESManagementFunction or energySavingControl counts as toBeNotEnergySaving.
+        carriers_off: every cell is to be off, so a switch-off also puts the O-RU carriers down.
         """
         for plmn, nci in old_cells.keys() | new_cells.keys():
             new_cell = new_cells.get((plmn, nci))
@@ -506,6 +518,10 @@ class ConfigManager:
             # client locked; replace once the CU-CP has an energy-saving state (ocudu/ocudu#995, #996).
             cmd = "cell_lock" if to_energy_saving else "cell_unlock"
             cgi = {"plmn": plmn, "nci": nci}
+            # Switch-on: the carriers first, so the cell never comes up without them.
+            if not to_energy_saving and not await self._switch_ru_carriers(False):
+                logging.warning(f"Energy saving: O-RU carriers not back, cell {cgi} stays off")
+                continue
             logging.info(f"Energy saving: {cmd} cell {cgi}")
             try:
                 if "error" in await self._ws.request({"cmd": cmd, "cgi": cgi}):
@@ -518,11 +534,15 @@ class ConfigManager:
                 logging.warning(f"Energy saving: {cmd} cell {cgi} failed: {e!r}")
                 continue
             logging.info(f"Energy saving: cell {cgi} is {target[0]}/{target[1]}")
+            if to_energy_saving and carriers_off:
+                # The cell is off either way; a carrier failure raises the alarm.
+                await self._switch_ru_carriers(True)
             await self._report_energy_saving(new_cell, (new_cell or old_cells[(plmn, nci)])["du_dn"], to_energy_saving)
 
     async def _reapply_energy_saving(self):
         """Switch the energy-saving cells off again on a new WS session: a restarted gNB brings them back up."""
         cells = extract_energy_saving_cells(self.last_config)
+        carriers_off = all_cells_energy_saving(self.last_config)
         for (plmn, nci), cell in cells.items():
             if cell["control"] != "toBeEnergySaving":
                 continue
@@ -536,7 +556,77 @@ class ConfigManager:
                 logging.warning(f"Energy saving: cell {cgi} not back after reconnect: {e!r}")
                 continue
             if status["admin_state"] != "locked":
-                await self._switch_energy_saving_cells({}, {(plmn, nci): cell})
+                await self._switch_energy_saving_cells({}, {(plmn, nci): cell}, carriers_off)
+            elif carriers_off:
+                # Only the adapter restarted: the cell is still off, keep its carriers down too.
+                await self._switch_ru_carriers(True)
+
+    async def _switch_ru_carriers(self, to_energy_saving):
+        """Put the O-RU carriers to sleep (or INACTIVE) or back to ACTIVE, and wait for their state.
+
+        Returns True when done or when this adapter manages no O-RU; otherwise raises
+        RU_CARRIER_SWITCH_FAILURE and returns False.
+        """
+        if self._mplane is None:
+            return True
+        # TODO: all carriers of the one O-RU go down only once every cell is off; per-cell carrier
+        # mapping for multi-cell O-RUs.
+        # Held before the edit, so a provisioning cycle on an M-plane reconnect does not wake them.
+        self.state.ru_carriers_held = to_energy_saving
+        deadline = asyncio.get_running_loop().time() + self._CARRIER_SWITCH_TIMEOUT
+        while self._mplane.ru_config is None and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(1)
+        states, target = {}, "READY"
+        try:
+            if self._mplane.ru_config is None:
+                raise ConnectionError("no supervised M-plane session to the O-RU")
+            states, target = await asyncio.to_thread(self._set_ru_carriers, self._mplane.ru_config, to_energy_saving)
+        except (NCClientError, OSError) as e:
+            logging.warning(f"Energy saving: O-RU carrier switch failed: {e!r}")
+        done = bool(states) and all(state == target for state in states.values())
+        # The O-RU readiness (/ru/ready) follows the switch, not only the last provisioning cycle.
+        # A failed switch-off leaves the carriers in an unknown state, so the phase stays.
+        if to_energy_saving:
+            phase = PHASE_ENERGY_SAVING if done else None
+        else:
+            phase = PHASE_ACTIVE if done else PHASE_CARRIERS_NOT_READY
+        if phase:
+            self.state.ru_provision = {
+                **self.state.ru_provision,
+                "phase": phase,
+                "carriers": dict(states),
+                "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            }
+        if done:
+            logging.info(f"Energy saving: O-RU carriers {states}")
+            self._alarm_mgr.clear_alarm(AlarmId.RU_CARRIER_SWITCH_FAILURE, message="O-RU carriers switched")
+            return True
+        self._alarm_mgr.set_alarm(
+            AlarmId.RU_CARRIER_SWITCH_FAILURE,
+            message=f"O-RU carriers did not reach {target} for energy saving {'on' if to_energy_saving else 'off'}",
+            details={name: str(state) for name, state in states.items()},
+        )
+        return False
+
+    def _set_ru_carriers(self, ru_config, to_energy_saving):
+        """Blocking half of _switch_ru_carriers: edit the carriers, then poll their state; returns (states, target)."""
+        if not to_energy_saving:
+            sent, target = ru_config.set_array_carriers_active("ACTIVE"), "READY"
+        else:
+            try:
+                # a sleeping carrier keeps READY (o-ran-uplane-conf)
+                sent, target = ru_config.set_array_carriers_active("SLEEP"), "READY"
+            except ncclient.operations.RPCError:
+                logging.info("Energy saving: O-RU rejected SLEEP, deactivating the carriers instead")
+                sent, target = ru_config.set_array_carriers_active("INACTIVE"), "DISABLED"
+        if not sent:
+            # The role may not write o-ran-uplane-conf, so the carriers kept their state; an active
+            # carrier also reads READY, which would pass for SLEEP.
+            return {}, target
+        states = ru_config.wait_for_carriers_ready(
+            timeout_s=self._CARRIER_SWITCH_TIMEOUT, poll_interval_s=1, strict=True, target=target
+        )
+        return states, target
 
     async def _wait_cell_status(self, cgi, done):
         """Poll cell_status until done(result) holds and return that result, or time out."""

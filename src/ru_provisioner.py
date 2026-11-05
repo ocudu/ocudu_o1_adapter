@@ -78,6 +78,7 @@ PHASE_INACTIVE = "INACTIVE"  # provisioned, carriers written INACTIVE by the pro
 PHASE_SYNC_NOT_LOCKED = "SYNC_NOT_LOCKED"  # provisioned, carriers left inactive: no sync-state LOCKED in time
 PHASE_CARRIERS_NOT_READY = "CARRIERS_NOT_READY"  # activated, not every carrier READY in time
 PHASE_ACTIVE = "ACTIVE"  # activated, every carrier READY
+PHASE_ENERGY_SAVING = "ENERGY_SAVING"  # provisioned, carriers held down on purpose while every cell is off
 PHASE_REJECTED = "REJECTED"  # the O-RU rejected an edit or a strict read (rpc-error)
 PHASE_LOCK_DENIED = "LOCK_DENIED"  # another client held the datastore locked; retried in this cycle
 
@@ -90,11 +91,13 @@ def ru_status(session_state, ru_provision, provisioning, ru_info=None):
     Ready means the M-plane session is SUPERVISED and, when the adapter
     provisions the O-RU, this cycle activated the carriers and every one of
     them reported READY. Without --ru_provision_config the carriers are not
-    the adapter's, so a supervised session is ready.
+    the adapter's, so a supervised session is ready. Carriers held down for
+    energy saving count as ready: the O-RU is provisioned, and a DU waiting on
+    it must still start so that its cells can be switched back on.
     """
     session = session_state.get("ru_mplane_state", "DISCONNECTED")
     supervised = session == "SUPERVISED"
-    ready = supervised and (not provisioning or ru_provision.get("phase") == PHASE_ACTIVE)
+    ready = supervised and (not provisioning or ru_provision.get("phase") in (PHASE_ACTIVE, PHASE_ENERGY_SAVING))
     return {
         "session": session,
         "provisioning": dict(ru_provision) if provisioning else None,
@@ -176,11 +179,27 @@ class RuProvisioner:  # pylint: disable=too-few-public-methods,too-many-instance
         self._last_sync_state = None
         self._record(PHASE_PROVISIONING)
         try:
+            held = self.app_state is not None and self.app_state.ru_carriers_held
+            carriers = [carrier for _, carrier in ru_config.get_array_carriers(strict=True)] if held else []
+            if carriers:
+                # The O-RU kept its configuration (a reconnect, or a reboot from a persisted startup
+                # datastore), and a SLEEP carrier would reject the carrier edits anyway. Only carriers
+                # restored ACTIVE are put down again.
+                if any(carrier.get("active") == "ACTIVE" for carrier in carriers):
+                    logging.warning("O-RU carriers came back ACTIVE while held for energy saving; deactivating")
+                    ru_config.set_array_carriers_active("INACTIVE")
+                logging.info("O-RU carriers held down for energy saving; provisioning skipped")
+                self._record(PHASE_ENERGY_SAVING, ru_config.get_array_carriers_state(strict=True))
+                return
             config = self._resolve_interface(ru_config)
             if config is None:
                 self._record(PHASE_INTERFACE_PENDING)
                 return None
             ru_config.set_full_config(config, skip_activation=True)
+            if held:
+                logging.info("O-RU provisioned; carriers left inactive for energy saving")
+                self._record(PHASE_ENERGY_SAVING)
+                return
             if self._activation_state() != "ACTIVE":
                 # the carriers are deliberately left down: no sync
                 # precondition, no receipt to wait for

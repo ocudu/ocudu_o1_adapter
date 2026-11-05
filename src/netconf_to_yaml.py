@@ -631,6 +631,16 @@ def extract_energy_saving_cells(raw_config):
     return cells
 
 
+def all_cells_energy_saving(raw_config):
+    """Whether every NRCellCU has energySavingControl toBeEnergySaving; False without any cell."""
+    try:
+        nof_cells = len(ensure_list(raw_config["data"]["ManagedElement"]["GNBCUCPFunction"].get("NRCellCU")))
+    except (KeyError, TypeError, AttributeError):
+        return False
+    cells = extract_energy_saving_cells(raw_config).values()
+    return 0 < nof_cells == len(cells) and all(cell["control"] == "toBeEnergySaving" for cell in cells)
+
+
 def extract_rrm_policy_ratio_config(raw_config):
     """Build the RRM policy ratio payload sent as a runtime update to the gNB."""
     cfg = {}
