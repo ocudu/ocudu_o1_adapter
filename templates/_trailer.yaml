@@ -14,6 +14,9 @@ buffer_pool:{{ mapping(buffer_pool_config, 2) }}
 log:{% for key, value in log_config.items() %}
   {{ key }}: {{ value }}
 {% endfor %}
+{% if trace_config %}
+trace:{{ mapping(trace_config, 2) }}
+{% endif %}
 remote_control:{% for key, value in remote_control_config.items() %}
   {{ key }}: {{ value }}
 {% endfor %}

@@ -111,9 +111,11 @@ def build_template_context(raw_config, profile):
     # Function extensions (DU/CU-CP/CU-UP). testmode/hal/remote_control live only on
     # the DU; log lives on any function (first-wins); buffer_pool sits on one function only
     # (YANG 'when'); pcap entries are merged across all functions; metrics_extensions is now
-    # per-function and gets merged
+    # per-function and gets merged; trace takes its common leaves from one owner (YANG 'when': the
+    # CU-CP, else the DU, else the CU-UP) and merges the layers and schedtrace each function declares
     testmode_config = {"enabled": False}
     log_config: Dict[str, Any] = {}
+    trace_config: Dict[str, Any] = {}
     buffer_pool_config: Dict[str, Any] = {}
     hal_config = {}
     metrics_config: Dict[str, Any] = {}
@@ -129,6 +131,9 @@ def build_template_context(raw_config, profile):
     srbs_config: List[Any] = []
 
     managed_element = raw_config.get("data", {}).get("ManagedElement", {})
+    trace_owner = next(
+        (key for key in ("GNBCUCPFunction", "GNBDUFunction", "GNBCUUPFunction") if key in managed_element), None
+    )
     for func_key, ext_key in (
         ("GNBDUFunction", "ocudu_gnbdufunction_extensions"),
         ("GNBCUCPFunction", "ocudu_gnbcucpfunction_extensions"),
@@ -197,6 +202,12 @@ def build_template_context(raw_config, profile):
 
         pcap = ext.get("ocudu_pcap_extensions") or {}
         pcap_config.update(pcap)
+
+        for key, value in (ext.get("ocudu_trace_extensions") or {}).items():
+            if isinstance(value, dict):
+                trace_config.setdefault(key, {}).update(value)
+            elif func_key == trace_owner:
+                trace_config[key] = value
     # The YANG keeps the thread containers flat; the gNB expects them under expert_execution.threads.
     threads = {
         key: expert_execution_config.pop(key)
@@ -238,6 +249,7 @@ def build_template_context(raw_config, profile):
         "cuup_config": cuup_config,
         "testmode_config": testmode_config,
         "log_config": log_config,
+        "trace_config": trace_config,
         "buffer_pool_config": buffer_pool_config,
         "hal_config": hal_config,
         "expert_phy_config": expert_phy_config,

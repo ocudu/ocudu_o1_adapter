@@ -37,7 +37,7 @@ the seed that matches the split. Inverted:
     an ExternalGNBCUCPFunction with their NRFrequency
   - GNBCUUPFunction: PLMNs, the E1 / NG-U / F1-U endpoints (incl. the GTP-U ports, no_core and the NG-U GTP-U
     tuning), warn_on_drop, test_mode
-  - e2, log, pcap, metrics and the flat sections in _FLAT_SECTIONS, each routed back to the function
+  - e2, log, pcap, metrics, trace and the flat sections in _FLAT_SECTIONS, each routed back to the function
     extension the forward path reads it from
   - expert_execution.threads.lower_phy onto the DU's ocudu_expert_execution_extensions; the rest of
     expert_execution stays in the residual
@@ -110,8 +110,8 @@ _IDENTITY_KEYS = {
 
 # Top-level YAML sections this module knows how to invert; anything else is reported and left alone.
 _HANDLED_SECTIONS = (
-    ("cells", "ru_ofh", "cell_cfg", "cu_cp", "cu_up", "log", "pcap", "metrics", "f1ap", "f1u", "e2", "test_mode")
-    + ("expert_execution", "qos", "srbs")
+    ("cells", "ru_ofh", "cell_cfg", "cu_cp", "cu_up", "log", "pcap", "metrics", "trace", "f1ap", "f1u", "e2")
+    + ("test_mode", "expert_execution", "qos", "srbs")
     + tuple(_FLAT_SECTIONS)
     + tuple(_IDENTITY_KEYS)
 )
@@ -148,6 +148,10 @@ _METRICS_SHARED_OWNERS = (
     (_METRICS_COMMON_LEAVES, ("GNBCUCPFunction", "GNBDUFunction", "GNBCUUPFunction")),
     ({"enable_pdcp"}, ("GNBCUCPFunction", "GNBCUUPFunction")),
 )
+
+# The gNB reads one trace section, so its common leaves (trace-extensions.yang) exist on one function only
+# (the YANG 'when'): the first of these the scaffold has.
+_TRACE_OWNERS = ("GNBCUCPFunction", "GNBDUFunction", "GNBCUUPFunction")
 
 # Everything the OCUDU YANG augmentations add is named with this prefix, which is what lets minimal
 # pruning tell adapter payload apart from the 3GPP NRM structure it hangs off (see _prune).
@@ -620,15 +624,48 @@ def _overlay_srbs(managed_element, srbs, written):
     _merge(ext, "srbs", _ensure_list(srbs), written)
 
 
+def _overlay_trace(managed_element, trace_cfg, written):
+    """Overlay the top-level trace block onto the per-function ocudu_trace_extensions.
+
+    The forward path merges the trace containers of every function into one YAML block. The common
+    leaves go back to their owner in _TRACE_OWNERS only; layers.cu_up_enable goes to the CU-UP, and the
+    other layers and schedtrace go to the DU, since only those functions declare them.
+    """
+    owner = next((key for key in _TRACE_OWNERS if key in managed_element), None)
+    layers = trace_cfg.get("layers") or {}
+    targets = 0
+    for func_key, ext_key in _FUNCTION_EXTENSIONS:
+        function = managed_element.get(func_key)
+        if not isinstance(function, dict) or not isinstance(function.get(ext_key), dict):
+            continue
+        block = {}
+        if func_key == owner:
+            block = {key: value for key, value in trace_cfg.items() if key not in ("layers", "schedtrace")}
+        if func_key == "GNBDUFunction":
+            du_layers = {key: value for key, value in layers.items() if key != "cu_up_enable"}
+            if du_layers:
+                block["layers"] = du_layers
+            if trace_cfg.get("schedtrace"):
+                block["schedtrace"] = trace_cfg["schedtrace"]
+        elif func_key == "GNBCUUPFunction" and "cu_up_enable" in layers:
+            block["layers"] = {"cu_up_enable": layers["cu_up_enable"]}
+        if block:
+            _merge(function[ext_key], "ocudu_trace_extensions", block, written)
+            targets += 1
+    if not targets:
+        logging.warning("Scaffold has no function to carry the trace block; dropping it")
+
+
 def _overlay_common_sections(managed_element, yaml_cfg, written):
-    """Overlay the test_mode, log, pcap, metrics, expert_execution, qos and srbs blocks; returns the ones the YAML
-    carries."""
+    """Overlay the test_mode, log, pcap, metrics, trace, expert_execution, qos and srbs blocks; returns the ones
+    the YAML carries."""
     overlaid = []
     for section, overlay_section in (
         ("test_mode", _overlay_test_mode),
         ("log", _overlay_log),
         ("pcap", _overlay_pcap),
         ("metrics", _overlay_metrics),
+        ("trace", _overlay_trace),
         ("expert_execution", _overlay_expert_execution),
         ("qos", _overlay_qos),
         ("srbs", _overlay_srbs),
