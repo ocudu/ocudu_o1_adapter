@@ -16,15 +16,15 @@ SPDX-License-Identifier: BSD-3-Clause-Open-MPI
         </compression>
         <frame-structure>{{ endpoint.frame_structure }}</frame-structure>
         <cp-type>NORMAL</cp-type>
-        <cp-length>88</cp-length>
-        <cp-length-other>72</cp-length-other>
-        <offset-to-absolute-frequency-center>-3276</offset-to-absolute-frequency-center>
+        <cp-length>{{ config.cp_length }}</cp-length>
+        <cp-length-other>{{ config.cp_length_other }}</cp-length-other>
+        <offset-to-absolute-frequency-center>{{ config.offset_to_absolute_frequency_center }}</offset-to-absolute-frequency-center>
         <number-of-prb-per-scs>
-            <scs>KHZ_30</scs>
+            <scs>{{ endpoint.scs }}</scs>
             <number-of-prb>{{ endpoint.num_prb }}</number-of-prb>
         </number-of-prb-per-scs>
         <ul-fft-sampling-offsets>
-            <scs>KHZ_30</scs>
+            <scs>{{ endpoint.scs }}</scs>
             <ul-fft-sampling-offset>{{ endpoint.ul_fft_sampling_offset }}</ul-fft-sampling-offset>
         </ul-fft-sampling-offsets>
         <e-axcid>

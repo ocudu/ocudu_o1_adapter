@@ -31,8 +31,10 @@ from ofh_config_builder import (
     active_carrier_numerology,
     build_ofh_config,
     build_ofh_timing,
+    compute_endpoint_numerology,
     compute_tdd_switching_points,
     endpoint_naming,
+    frame_structure_scs,
     normalize_endpoint_entries,
     parse_module_capabilities,
     print_ofh_config,
@@ -378,6 +380,7 @@ class RuConfig:  # pylint: disable=too-many-public-methods,too-many-instance-att
         if tx_config.get("num_prb") is None or tx_config.get("frame_structure") is None:
             raise ValueError("tx endpoint config requires num_prb and frame_structure")
         rendered = dict(tx_config)
+        rendered.update(compute_endpoint_numerology(tx_config["frame_structure"], tx_config["num_prb"]))
         rendered["endpoints"] = self._resolve_endpoints(tx_config)["tx"]
         return self._set_config_from_template(
             "oran_uplane_tx_endpoints.xml", "ORAN Uplane Tx endpoints elements", rendered, module="o-ran-uplane-conf"
@@ -390,25 +393,32 @@ class RuConfig:  # pylint: disable=too-many-public-methods,too-many-instance-att
         ([{name, eaxc_id}]) addressing the O-RU's fixed endpoint names, or
         ul_port_id (default 0-3) / prach_port_id (default 6-9) for generated
         names; prach_frame_structure and prach_num_prb set the PRACH frame
-        parameters — one endpoint is written per entry.
+        parameters — one endpoint is written per entry. PRACH reuses the data
+        cp-length and offset: section type 3 carries its own cpLength and freqOffset.
         """
         if rx_config.get("num_prb") is None or rx_config.get("frame_structure") is None:
             raise ValueError("rx endpoint config requires num_prb and frame_structure")
+        numerology = compute_endpoint_numerology(rx_config["frame_structure"], rx_config["num_prb"])
+        prach_frame_structure = rx_config.get("prach_frame_structure", self._DEFAULT_PRACH_FRAME_STRUCTURE)
+        prach_scs = frame_structure_scs(prach_frame_structure)
         plan = self._resolve_endpoints(rx_config)
         rendered = dict(rx_config)
+        rendered.update(numerology)
         rendered["endpoints"] = [
             {
                 **entry,
                 "frame_structure": rx_config["frame_structure"],
                 "num_prb": rx_config["num_prb"],
+                "scs": numerology["scs"],
                 "ul_fft_sampling_offset": 8,
             }
             for entry in plan["rx"]
         ] + [
             {
                 **entry,
-                "frame_structure": rx_config.get("prach_frame_structure", self._DEFAULT_PRACH_FRAME_STRUCTURE),
+                "frame_structure": prach_frame_structure,
                 "num_prb": rx_config.get("prach_num_prb", self._DEFAULT_PRACH_NUM_PRB),
+                "scs": prach_scs,
                 "ul_fft_sampling_offset": 0,
             }
             for entry in plan["prach"]

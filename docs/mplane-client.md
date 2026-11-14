@@ -234,6 +234,9 @@ The CLI verifies the O-RU's SSH host key against `--known-hosts` (default
     --iq_bitwidth 9 --compression_type STATIC --rf_bandwidth_hz 100000000 \
     --dl_arfcn ... --dl_freq ... --ul_arfcn ... --ul_freq ... --tx_gain ...
 
+# 15 kHz with long PRACH: same as above plus
+    --scs_khz 15 --rf_bandwidth_hz 20000000 --prach_frame_structure 188
+
 # activation gated on PTP lock, then wait for the carriers to report READY
 ./ru_controller.py --host <ru> ... --activate_carriers --carrier_state ACTIVE \
     --wait-sync-locked 300 --wait-carriers-ready 60

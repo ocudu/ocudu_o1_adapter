@@ -174,6 +174,12 @@ if __name__ == "__main__":
     parser.add_argument(
         "--rf_bandwidth_hz", type=int, default=100000000, help="Channel bandwidth in Hz (for DL and UL)"
     )
+    parser.add_argument("--scs_khz", type=int, default=30, help="Subcarrier spacing in kHz")
+    parser.add_argument(
+        "--frame_structure", type=int, default=None, help="frameStructure; omitted -> smallest FFT covering the PRBs"
+    )
+    parser.add_argument("--prach_frame_structure", type=int, default=None, help="PRACH frameStructure; omitted -> 129")
+    parser.add_argument("--prach_num_prb", type=int, default=None, help="PRACH endpoint PRBs; omitted -> 12")
 
     # Carrier configuration
     parser.add_argument("--set_carriers", action="store_true", help="Configure RF carriers")
@@ -380,17 +386,24 @@ if __name__ == "__main__":
 
         if args.set_endpoints:
             rf_bandwidth_mhz = int(args.rf_bandwidth_hz / 1e6)
-            num_prb = compute_num_prb(rf_bandwidth_mhz)
+            num_prb = compute_num_prb(rf_bandwidth_mhz, args.scs_khz)
             if num_prb is None:
-                logging.error("Unsupported RF bandwidth: %s MHz", rf_bandwidth_mhz)
+                logging.error("Unsupported RF bandwidth: %s MHz at %s kHz SCS", rf_bandwidth_mhz, args.scs_khz)
                 sys.exit(1)
 
             uplane_endpoint_config = {
                 "iq_bitwidth": args.iq_bitwidth,
                 "compression_type": args.compression_type,
                 "num_prb": num_prb,
-                "frame_structure": compute_frame_structure(num_prb),
+                "frame_structure": (
+                    args.frame_structure
+                    if args.frame_structure is not None
+                    else compute_frame_structure(num_prb, args.scs_khz)
+                ),
             }
+            for key in ("prach_frame_structure", "prach_num_prb"):
+                if getattr(args, key) is not None:
+                    uplane_endpoint_config[key] = getattr(args, key)
             ru_controller.set_oran_uplane_tx_endpoints(uplane_endpoint_config)
             ru_controller.set_oran_uplane_rx_endpoints(uplane_endpoint_config)
 

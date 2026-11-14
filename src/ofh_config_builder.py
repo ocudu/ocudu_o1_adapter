@@ -457,6 +457,20 @@ _LONG_CP_EXTRA_TICKS = 640
 # CUS-plane frameStructure lower nibble (subcarrier spacing index, mu)
 _SCS_INDEX = {15: 0, 30: 1, 60: 2, 120: 3, 240: 4}
 
+# frameStructure lower nibble -> scs-config-type (12-15: PRACH only)
+_FRAME_STRUCTURE_SCS = {
+    0: "KHZ_15",
+    1: "KHZ_30",
+    2: "KHZ_60",
+    3: "KHZ_120",
+    4: "KHZ_240",
+    12: "KHZ_1_25",
+    13: "KHZ_3_75",
+    14: "KHZ_5",
+    15: "KHZ_7_5",
+}
+
+
 # 3GPP TS 38.104 table 5.3.2-1 (FR1): max transmission bandwidth N_RB per
 # SCS/MHz — identical values to TS 38.101-1; the DU's own get_max_Nprb cites
 # 38.104 (ocudu include/ocudu/ran/resource_block.h).
@@ -514,6 +528,42 @@ def compute_frame_structure(num_prb: Optional[int], scs_khz: int = 30) -> Option
         return None
     fft_exponent = max(1, (num_prb * 12 - 1).bit_length())
     return (fft_exponent << 4) | scs_index
+
+
+def frame_structure_scs(frame_structure: Any) -> str:
+    """scs-config-type of a CUS-plane frameStructure byte."""
+    value = _to_int(frame_structure)
+    if value is None or not 0 <= value <= 0xFF:
+        raise ValueError(f"frame_structure must be a byte, not {frame_structure!r}")
+    scs = _FRAME_STRUCTURE_SCS.get(value & 0x0F)
+    if scs is None:
+        raise ValueError(f"frame_structure {value}: reserved subcarrier spacing index {value & 0x0F}")
+    return scs
+
+
+def compute_endpoint_numerology(frame_structure: Any, num_prb: Any) -> Dict[str, Any]:
+    """scs, cp-length (Ts) and freqOffset (half subcarriers) of a data endpoint.
+
+    Normal CP per TS 38.211 5.3.1; RB#0 starts 6*num_prb subcarriers below the centre (TS 38.104 5.4.2.2).
+    """
+    scs = frame_structure_scs(frame_structure)
+    value = _to_int(frame_structure) or 0
+    mu = value & 0x0F
+    if mu not in _SCS_INDEX.values():
+        raise ValueError(f"frame_structure {value}: {scs} is a PRACH spacing, not a data carrier numerology")
+    prb = _to_int(num_prb)
+    if prb is None or prb <= 0:
+        raise ValueError(f"num_prb must be a positive integer, not {num_prb!r}")
+    fft_size = 1 << (value >> 4)
+    if prb * 12 > fft_size:
+        raise ValueError(f"frame_structure {value}: FFT size {fft_size} cannot carry {prb} PRBs")
+    cp_other = 144 >> mu
+    return {
+        "scs": scs,
+        "cp_length": cp_other + 16,
+        "cp_length_other": cp_other,
+        "offset_to_absolute_frequency_center": -12 * prb,
+    }
 
 
 def _symbol_boundary_ticks(scs_khz: int, slot_index: int, nof_symbols: int) -> int:
