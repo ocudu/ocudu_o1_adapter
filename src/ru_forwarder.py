@@ -17,6 +17,7 @@ from contextlib import suppress
 
 from ncclient import manager
 from ncclient.transport.errors import AuthenticationError, SessionCloseError, SSHError
+from ncclient.xml_ import BASE_NS_1_0, to_ele
 
 from alarm_defs import AlarmId
 from ru_config import RuConfig
@@ -32,14 +33,24 @@ SYNC_ALLOWED_NAMESPACES = {
     "urn:o-ran:uplane-conf:1.0",
 }
 
-# Top-level config nodes under SYNC_ALLOWED_NAMESPACES, by namespace. ConfigManager fetches only
-# these from the source server. o-ran-interfaces only augments ietf-interfaces' "interfaces".
+# Top-level config nodes under SYNC_ALLOWED_NAMESPACES, by namespace. The adapter fetches only
+# these from the source server and the RU. o-ran-interfaces only augments ietf-interfaces' "interfaces".
 RU_FORWARD_NODES = {
     "urn:ietf:params:xml:ns:yang:ietf-interfaces": "interfaces",
     "urn:o-ran:performance-management:1.0": "performance-measurement-objects",
     "urn:o-ran:processing-element:1.0": "processing-elements",
     "urn:o-ran:uplane-conf:1.0": "user-plane-configuration",
 }
+
+
+def forward_nodes_filter(implemented_namespaces, base_nodes=()):
+    """Subtree filter over base_nodes plus the RU_FORWARD_NODES whose module the server
+    implements: netopeer2 rejects the whole get-config if a filter node's module isn't
+    installed. Keeps the server's keystore, users and NACM out of the reply."""
+    nodes = list(base_nodes)
+    nodes += [f'<{node} xmlns="{ns}"/>' for ns, node in RU_FORWARD_NODES.items() if ns in implemented_namespaces]
+    # A <filter> element rather than a ("subtree", ...) tuple, which takes a single root node.
+    return f'<filter xmlns="{BASE_NS_1_0}" type="subtree">{"".join(nodes)}</filter>'
 
 
 class RuForwarder:
@@ -116,6 +127,15 @@ class RuForwarder:
             config_root.append(copy.deepcopy(child))
         return ET.tostring(config_root, encoding="unicode")
 
+    def _get_forwarded_config_xml(self, ru_session):
+        """The RU's config under RU_FORWARD_NODES only, or None if the RU implements none of them."""
+        capabilities = RuConfig(ru_session, self.args.ru_datastore).get_module_capabilities_map()
+        namespaces = {module.get("namespace") for module in capabilities.values()}
+        if not namespaces & RU_FORWARD_NODES.keys():
+            return None
+        filter_ele = to_ele(forward_nodes_filter(namespaces))
+        return ru_session.get_config(source=self.args.ru_datastore, filter=filter_ele).data_xml
+
     async def sync_source_netconf_from_ru(self, source_session):
         """
         One-time bootstrap: apply RU NETCONF running config to source NETCONF server.
@@ -127,7 +147,10 @@ class RuForwarder:
             return False
 
         try:
-            ru_data_xml = await asyncio.to_thread(lambda: ru_session.get_config(source=self.args.ru_datastore).data_xml)
+            ru_data_xml = await asyncio.to_thread(self._get_forwarded_config_xml, ru_session)
+            if ru_data_xml is None:
+                logging.warning("Startup sync skipped: RU yang-library lists none of the forwarded modules")
+                return False
             ru_data_root, prefixed_ns = self._parse_data_xml(ru_data_xml)
             attempted = 0
             applied = 0

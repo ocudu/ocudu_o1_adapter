@@ -20,7 +20,7 @@ import ncclient
 import xmltodict
 from deepdiff import DeepDiff
 from jinja2 import Environment, exceptions as jinja2_exceptions, FileSystemLoader
-from ncclient.xml_ import BASE_NS_1_0, to_ele
+from ncclient.xml_ import to_ele
 
 from netconf_to_yaml import (
     active_job_ids,
@@ -36,7 +36,7 @@ from netconf_to_yaml import (
     extract_top_level_config,
 )
 from remote_commands import WsRemoteCommands
-from ru_forwarder import RU_FORWARD_NODES
+from ru_forwarder import forward_nodes_filter
 from state import AppState
 from xml_utils import ensure_list
 
@@ -253,18 +253,15 @@ class ConfigManager:
 
     def _build_filter_xml(self):
         """Subtree filter over ManagedElement (rendering profiles) and, with --ru_forward,
-        the forwarded nodes whose module the server implements: netopeer2 rejects the
-        whole get-config if a filter node's module isn't installed."""
-        nodes = [MANAGED_ELEMENT_NODE] if self._render_enabled else []
+        the forwarded nodes the server implements."""
+        implemented = set()
         if self._ru_forward_enabled:
             library = self.netconf_manager.get(filter=("subtree", f'<yang-library xmlns="{YANG_LIBRARY_NS}"/>'))
             implemented = {
                 module.findtext(f"{{{YANG_LIBRARY_NS}}}namespace")
                 for module in ET.fromstring(library.data_xml).iter(f"{{{YANG_LIBRARY_NS}}}module")
             }
-            nodes += [f'<{node} xmlns="{ns}"/>' for ns, node in RU_FORWARD_NODES.items() if ns in implemented]
-        # A <filter> element rather than a ("subtree", ...) tuple, which takes a single root node.
-        return f'<filter xmlns="{BASE_NS_1_0}" type="subtree">{"".join(nodes)}</filter>'
+        return forward_nodes_filter(implemented, [MANAGED_ELEMENT_NODE] if self._render_enabled else [])
 
     def _get_config_xml(self):
         """Fetch the nodes the adapter renders or forwards."""
