@@ -681,7 +681,8 @@ def parse_module_capabilities(yang_library_cfg: Optional[Dict[str, Any]]) -> Dic
     for module_list in module_lists:
         for module in _ensure_list(module_list):
             name = module.get("name")
-            if not name:
+            # modules-state also lists import-only modules, which the RU does not implement.
+            if not name or module.get("conformance-type") == "import":
                 continue
             modules[name] = {
                 "revision": module.get("revision"),

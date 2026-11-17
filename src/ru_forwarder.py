@@ -129,7 +129,7 @@ class RuForwarder:
 
     def _get_forwarded_config_xml(self, ru_session):
         """The RU's config under RU_FORWARD_NODES only, or None if the RU implements none of them."""
-        capabilities = RuConfig(ru_session, self.args.ru_datastore).get_module_capabilities_map()
+        capabilities = RuConfig(ru_session, self.args.ru_datastore).get_module_capabilities_map(strict=True)
         namespaces = {module.get("namespace") for module in capabilities.values()}
         if not namespaces & RU_FORWARD_NODES.keys():
             return None
