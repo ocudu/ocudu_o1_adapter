@@ -318,8 +318,11 @@ class ConfigManager:
             logging.debug("Full restart needed: rendering the config, then sending quit cmd")
             self.write_full_config(raw_config, raw_xml)
             await self._full_restart()
-            # _full_restart blocks until WS reconnects; netconf may have changed meanwhile, so refetch.
-            self.write_full_config(None)
+            # The datastore may have changed while the gNB was away. Handle that as a change of
+            # its own, against the config rendered above: a plain re-render would take a runtime
+            # parameter into the file and the baseline without sending the gNB its command, and
+            # leave a restart-class one waiting for the next restart.
+            await self.process_config_update()
 
     async def _full_restart(self):
         if not self._ws.send_quit_command():
