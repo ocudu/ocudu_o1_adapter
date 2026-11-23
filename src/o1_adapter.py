@@ -963,10 +963,11 @@ if __name__ == "__main__":
         username=cmd_args.ves_username,
         password=cmd_args.ves_password,
         scheme=cmd_args.ves_scheme,
+        oam_ipv4_address=cmd_args.oam_ipv4_address,
         logging=logging,
     )
     if cmd_args.registration:
-        ves.send_pnf_registration()
+        ves.send_pnf_registration(cmd_args.netconf_username, cmd_args.netconf_password)
 
     # Simple stdout notifier
     def alarm_notifier(evt: AlarmEvent) -> None:

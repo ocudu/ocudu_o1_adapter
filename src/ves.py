@@ -70,9 +70,11 @@ class VesMessages:
         self.sequence = 0
         self.logging = logging
 
-    def send_pnf_registration(self):
+    def send_pnf_registration(self, netconf_username, netconf_password):
         """
         Sends a PNF (Physical Network Function) registration message to the VES (Virtual Event Streaming) collector.
+        The SMO mounts the NETCONF server at the OAM address with the given login, under the same source
+        name the alarms carry.
 
         References:
         - https://docs.onap.org/projects/onap-dcaegen2/en/latest/sections/apis/ves.html#sample-request-and-response
@@ -84,6 +86,10 @@ class VesMessages:
         msg = template.render(
             nfVendorName=self._NF_VENDOR,
             reportingEntityName=self._REPORTING_ENTITY,
+            sourceName=self._SOURCE_NAME,
+            nfNamingCode=self._NF_NAMING_CODE,
+            username=netconf_username,
+            password=netconf_password,
             softwareVersion=self._NF_VERSION,
             oamV4IpAddress=self.oam_ipv4_address,
             timeStamp=int(current_time.timestamp() * 1000000),
