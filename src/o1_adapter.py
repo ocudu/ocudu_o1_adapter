@@ -36,6 +36,7 @@ from config_manager import ConfigManager
 from metrics_monitor import MetricsMonitor, MetricsThresholds
 from mplane_session import du_facing_loops_enabled, MplaneSession
 from password_files import read_password_files
+from peer_verification import add_peer_verification_arguments, setup_peer_verification
 from pm_files import PmFiles
 from pm_metrics import PmMetrics
 from ptp_monitor import ptp_health_checker_consumer, ptp_log_monitor
@@ -54,10 +55,6 @@ from ves import VesMessages
 app = Flask(__name__)
 
 RETRY_INTERVAL = 5  # seconds
-
-# ncclient reads ~/.ssh/known_hosts and takes another location only through an ssh_config, so
-# --netconf_known_hosts is passed to it in one written here. Fixed path: rewritten every start.
-NETCONF_SSH_CONFIG = "/tmp/netconf_ssh_config"
 
 
 def configure_app(state: AppState, auto_heal=False, ru_supervised=False, ru_provisioning=False):
@@ -477,17 +474,6 @@ if __name__ == "__main__":
         help="File holding the SSH pass (instead of --netconf_password, which shows on the process command line)",
     )
     parser.add_argument(
-        "--netconf_hostkey_verify",
-        action="store_true",
-        help="Verify the NETCONF server's SSH host key against --netconf_known_hosts",
-    )
-    parser.add_argument(
-        "--netconf_known_hosts",
-        type=str,
-        default="/etc/netconf-ssh/known_hosts",
-        help="known_hosts file carrying the NETCONF server's SSH host key",
-    )
-    parser.add_argument(
         "--netconf_tls",
         action="store_true",
         help="Connect to the NETCONF server over TLS (RFC 7589) instead of SSH",
@@ -618,6 +604,7 @@ if __name__ == "__main__":
         "connect cycle (requires --ru_supervise; measurement-result-stats are streamed regardless)",
     )
     add_rpc_log_argument(parser)
+    add_peer_verification_arguments(parser)
 
     parser.add_argument(
         "--datastore",
@@ -927,29 +914,7 @@ if __name__ == "__main__":
 
     restrict_ssh_algorithms()
 
-    cmd_args.netconf_ssh_config = None
-    if cmd_args.netconf_hostkey_verify and cmd_args.netconf_tls:
-        # Helm passes both flags whenever a host key secret exists, but connect_tls has no host
-        # key to check.
-        logging.info("--netconf_hostkey_verify ignored: --netconf_tls authenticates the server by certificate")
-    elif cmd_args.netconf_hostkey_verify:
-        if not os.access(cmd_args.netconf_known_hosts, os.R_OK):
-            parser.error(f"--netconf_known_hosts '{cmd_args.netconf_known_hosts}' is missing or unreadable")
-        # ncclient narrows the transport to the algorithm names known_hosts yielded, and an RSA
-        # key is recorded as 'ssh-rsa' while the server offers only rsa-sha2-256/512 - so key
-        # exchange would fail with "no acceptable host key", naming neither RSA nor this file.
-        with open(cmd_args.netconf_known_hosts, encoding="utf-8") as known_hosts:
-            for line in known_hosts:
-                fields = line.split()
-                if len(fields) >= 3 and fields[1] == "ssh-rsa":
-                    parser.error(
-                        f"--netconf_known_hosts '{cmd_args.netconf_known_hosts}' records an RSA host key for "
-                        f"{fields[0]}, which cannot be verified. Provision an ed25519 or ecdsa host key instead."
-                    )
-        with open(NETCONF_SSH_CONFIG, "w", encoding="utf-8") as ssh_config:
-            ssh_config.write(f"Host *\n    UserKnownHostsFile {cmd_args.netconf_known_hosts}\n")
-        cmd_args.netconf_ssh_config = NETCONF_SSH_CONFIG
-        logging.info("Verifying the NETCONF server host key against %s", cmd_args.netconf_known_hosts)
+    setup_peer_verification(parser, cmd_args)
 
     if cmd_args.registration and cmd_args.oam_ipv4_address == parser.get_default("oam_ipv4_address"):
         parser.error("--registration needs --oam_ipv4_address, the address the SMO reaches the NETCONF server at")
@@ -962,6 +927,7 @@ if __name__ == "__main__":
         oam_ipv4_address=cmd_args.oam_ipv4_address,
         oam_port=cmd_args.oam_port or cmd_args.netconf_port,
         source_name=cmd_args.source_name,
+        verify=cmd_args.ves_verify,
         logging=logging,
     )
     if cmd_args.registration:

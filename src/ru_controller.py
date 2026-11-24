@@ -15,11 +15,10 @@ Usage:
 """
 
 import argparse
-import errno
 import json
 import logging
+import socket
 import sys
-import time
 import xml.etree.ElementTree as ET
 
 from ncclient import manager
@@ -28,10 +27,13 @@ from ncclient.operations.errors import OperationError, TimeoutExpiredError
 from ncclient.transport import errors as transport_errors
 
 from ofh_config_builder import compute_frame_structure, compute_num_prb
+from peer_verification import known_hosts_ssh_config
 from rpc_log import add_rpc_log_argument, enable_rpc_log
 from ru_config import ROLE_SUDO, ROLES, RuConfig
 from ru_pm_bridge import parse_measurement_stats, requested_pm_config, SKIP
 from ssh_algorithms import restrict_ssh_algorithms
+
+RU_SSH_CONFIG = "/tmp/ru_controller_ssh_config"
 
 
 def supervise(ru_config, interval, guard, max_notifications=None, print_pm=False):
@@ -108,6 +110,13 @@ if __name__ == "__main__":
     )
     parser.add_argument("--callhome-port", type=int, default=4334, help="TCP port to listen on for call-home")
     parser.add_argument("--callhome-bind", type=str, default="0.0.0.0", help="Address to bind the call-home listener")
+    parser.add_argument(
+        "--known-hosts",
+        type=str,
+        default=None,
+        help="known_hosts file carrying the RU's SSH host key (default: ~/.ssh/known_hosts)",
+    )
+    parser.add_argument("--no-hostkey-verify", action="store_true", help="Accept any RU SSH host key (lab use only)")
     parser.add_argument("-d", "--datastore", type=str, default="running", help="Datastore to use")
     parser.add_argument(
         "--role",
@@ -253,37 +262,35 @@ if __name__ == "__main__":
         logger.setLevel(logging.WARNING)
 
     restrict_ssh_algorithms()
+    ssh_config = None
+    if args.known_hosts and not args.no_hostkey_verify:
+        try:
+            ssh_config = known_hosts_ssh_config(args.known_hosts, RU_SSH_CONFIG)
+        except ValueError as e:
+            parser.error(f"--known-hosts {e}")
 
     session = None  # pylint: disable=invalid-name,duplicate-code
     if not args.dry_run:
         # Let's go
         if args.callhome:
             logging.info("Waiting for NETCONF call-home on %s:%d", args.callhome_bind, args.callhome_port)
-            while True:
-                try:
-                    session = manager.call_home(
-                        host=args.callhome_bind,
-                        port=args.callhome_port,
-                        username=args.username,
-                        password=args.password,
-                        hostkey_verify=False,
-                        look_for_keys=False,
-                        allow_agent=False,
-                        # Block in accept() until the O-RU calls home. ncclient defaults to a
-                        # 10s accept timeout, shorter than the 60s default re-call-home timer.
-                        timeout=None,
-                    )
-                    break
-                except OSError as e:
-                    # manager.call_home() does not set SO_REUSEADDR and leaves the listening
-                    # socket open on failure, so a retry can hit EADDRINUSE until the previous
-                    # socket is released (ncclient issue #578). Wait briefly and retry; any
-                    # other OSError is unexpected and is re-raised.
-                    if e.errno != errno.EADDRINUSE:
-                        raise
-                    logging.debug("call-home port still in use (%s), retrying", e)
-                    time.sleep(1)
-                    continue
+            # Accepted here rather than by manager.call_home(), which hands the bind address on as
+            # the host, so known_hosts would be searched for 0.0.0.0 instead of the RU. create_server
+            # sets SO_REUSEADDR, which call_home() does not (ncclient issue #578).
+            with socket.create_server((args.callhome_bind, args.callhome_port)) as listener:
+                client_socket, _ = listener.accept()
+            peer_host = client_socket.getpeername()[0]
+            logging.info("Call-home connection from %s", peer_host)
+            session = manager.connect_ssh(
+                host=peer_host,
+                sock=client_socket,
+                username=args.username,
+                password=args.password,
+                hostkey_verify=not args.no_hostkey_verify,
+                ssh_config=ssh_config,
+                look_for_keys=False,
+                allow_agent=False,
+            )
         else:
             try:
                 session = manager.connect(
@@ -291,7 +298,8 @@ if __name__ == "__main__":
                     port=args.port,
                     username=args.username,
                     password=args.password,
-                    hostkey_verify=False,
+                    hostkey_verify=not args.no_hostkey_verify,
+                    ssh_config=ssh_config,
                     look_for_keys=False,
                     allow_agent=False,
                 )  # pylint: enable=duplicate-code
@@ -301,7 +309,7 @@ if __name__ == "__main__":
                 sys.exit(1)
             except transport_errors.SSHUnknownHostError as e:
                 logging.error(
-                    "Unknown host key for %s — add it to known_hosts or use hostkey_verify=False: %s", args.host, e
+                    "Unknown host key for %s — add it to known_hosts or pass --no-hostkey-verify: %s", args.host, e
                 )
                 sys.exit(1)
             except transport_errors.SessionCloseError as e:

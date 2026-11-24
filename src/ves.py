@@ -28,10 +28,11 @@ class VesMessages:  # pylint: disable=too-many-instance-attributes
         oam_ipv4_address (str): The OAM IPv4 address.
         oam_port (int): The port of the NETCONF server the PNF registration announces.
         source_name (str): The sourceName of the PNF registration, alarm and state change events.
+        verify (bool | str): requests' verify: True checks the collector's certificate against the
+            system CA store, a path against that CA bundle, False not at all.
     """
 
     _HEADERS = {"Content-Type": "application/json"}
-    _VERIFY = False
     _NF_VENDOR = "Software Radio Systems"
     _NF_VERSION = "25.04"
     _REPORTING_ENTITY = "ocududu"
@@ -63,10 +64,12 @@ class VesMessages:  # pylint: disable=too-many-instance-attributes
         oam_port=830,
         source_name="ocududu",
         logging=None,
+        verify=True,
     ):
         self.url_ves = f"{scheme}://{host}:{port}/eventListener/v7"
         self.username = username
         self.password = password
+        self.verify = verify
 
         self.oam_ipv4_address = oam_ipv4_address
         self.oam_port = oam_port
@@ -295,7 +298,7 @@ class VesMessages:  # pylint: disable=too-many-instance-attributes
                 json=formatted,
                 headers=self._HEADERS,
                 auth=(self.username, self.password),
-                verify=self._VERIFY,
+                verify=self.verify,
                 timeout=self._POST_TIMEOUT,
             )
         except (

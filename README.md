@@ -91,31 +91,33 @@ from a file instead, such as a mounted Kubernetes Secret: `--netconf_password_fi
 not part of the password; giving both forms of one password, or a missing or
 empty file, is a usage error at startup.
 
-### Verifying the NETCONF server's SSH host key
+### Verifying the peers
 
-The adapter accepts whatever SSH host key the server presents unless `--netconf_hostkey_verify`
-is given. With the flag it checks the key against `--netconf_known_hosts`
-(default `/etc/netconf-ssh/known_hosts`) and refuses to start if that file is missing:
+The adapter authenticates every peer by default and refuses to start when it has nothing to verify
+against. Each check has an opt-out for lab setups, which is logged as a warning:
 
-```
-$ python3 src/o1_adapter.py --netconf_hostkey_verify --netconf_known_hosts ./known_hosts
-```
+| Peer | Verified against | Opt-out |
+|------|------------------|---------|
+| NETCONF server, SSH | `--netconf_known_hosts` (default `/etc/netconf-ssh/known_hosts`) | `--netconf_no_hostkey_verify` |
+| NETCONF server, TLS (`--netconf_tls`) | `ca.crt` in `--netconf_tls_cert_dir` | none |
+| RU (`--ru_forward`, `--ru_supervise`) | `--ru_known_hosts` (default `/etc/ru-ssh/known_hosts`) | `--ru_no_hostkey_verify` |
+| VES collector, `https` | `--ves_ca_file`, or the system CA store | `--ves_insecure` |
 
-The entry has to name the port whenever it is not 22:
+A `known_hosts` entry has to name the port whenever it is not 22:
 
 ```bash
 printf '[%s]:%s %s\n' localhost 830 "$(cut -d' ' -f1,2 ./ssh_host_ed25519_key.pub)" > known_hosts
 ```
 
-Provision the server to match — see *Provision the SSH host key* in the `ocudu_netconf` README,
-or `o1.netconfServer.ssh.hostKeySecret` under Helm — otherwise the key changes on every netconf
-image rebuild. The key has to be ed25519 or ecdsa: an RSA one is recorded in `known_hosts` as
-`ssh-rsa` while the server offers only `rsa-sha2-512`/`rsa-sha2-256`, and ncclient narrows the
-transport to the recorded name, so key exchange finds nothing in common. Such a `known_hosts`
-file is refused at startup rather than failing later in the handshake.
+With `--ru_callhome` the RU connects in, so its entry is keyed by the address it calls from, either
+bare or as `[<address>]:830`.
 
-`--netconf_tls` authenticates the server by certificate instead, and then logs this flag as
-ignored.
+Provision the NETCONF server to match — see *Provision the SSH host key* in the `ocudu_netconf`
+README, or `o1.netconfServer.ssh.hostKeySecret` under Helm — otherwise the key changes on every
+netconf image rebuild. RSA host keys work: `known_hosts` records them as `ssh-rsa`, and the adapter
+negotiates them as `rsa-sha2-512`/`rsa-sha2-256`.
+
+`--netconf_hostkey_verify` is accepted for compatibility and ignored.
 
 ### Registering with an SMO
 

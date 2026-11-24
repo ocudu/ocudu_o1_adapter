@@ -23,6 +23,12 @@ paramiko's defaults: those already match the server proposal, and spelling out c
 would break the handshake on a paramiko build without it. Host key algorithms are left alone as
 well - the server only offers rsa-sha2-512/rsa-sha2-256, but pinning those would lock out RUs
 presenting an ed25519 or ecdsa host key.
+
+When it verifies the host key, ncclient narrows the host key algorithms to the key types
+known_hosts holds for the server. known_hosts records an RSA key as ``ssh-rsa``, the SHA-1
+signature, which paramiko no longer proposes and netopeer2 no longer accepts, so the handshake
+would fail with "no acceptable host key". ``preferred_keys`` maps it to the SHA-2 signatures, which
+verify the same RSA key.
 """
 
 import logging
@@ -45,12 +51,22 @@ PREFERRED_MACS = (
     "hmac-sha2-512",
 )
 
+# What an RSA host key recorded as ssh-rsa is negotiated as.
+RSA_SHA2_KEYS = ("rsa-sha2-512", "rsa-sha2-256")
+
 
 class RestrictedTransport(paramiko.Transport):
     """A ``paramiko.Transport`` proposing only the cipher suites and MACs our servers accept."""
 
     _preferred_ciphers = PREFERRED_CIPHERS
     _preferred_macs = PREFERRED_MACS
+
+    @property
+    def preferred_keys(self):
+        keys: list[str] = []
+        for name in super().preferred_keys:
+            keys.extend(RSA_SHA2_KEYS if name == "ssh-rsa" else (name,))
+        return tuple(dict.fromkeys(keys))
 
 
 def restrict_ssh_algorithms() -> None:
