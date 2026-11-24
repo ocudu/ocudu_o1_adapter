@@ -46,7 +46,7 @@ from ru_config import ROLE_SUDO, ROLES
 from ru_fm_bridge import RuFaultBridge
 from ru_forwarder import RuForwarder
 from ru_pm_bridge import RuPmBridge
-from ru_provisioner import load_provision_config, ru_status, RuProvisioner
+from ru_provisioner import load_provision_config, record_ru_info, ru_status, RuProvisioner
 from ssh_algorithms import restrict_ssh_algorithms
 from state import AppState
 from ves import VesMessages
@@ -114,11 +114,11 @@ def configure_app(state: AppState, auto_heal=False, ru_supervised=False, ru_prov
 
         @app.route("/ru/status", methods=["GET"])
         def get_ru_status():
-            return jsonify(ru_status(state.session_state, state.ru_provision, ru_provisioning))
+            return jsonify(ru_status(state.session_state, state.ru_provision, ru_provisioning, state.ru_info))
 
         @app.route("/ru/ready", methods=["GET"])
         def get_ru_ready():
-            status = ru_status(state.session_state, state.ru_provision, ru_provisioning)
+            status = ru_status(state.session_state, state.ru_provision, ru_provisioning, state.ru_info)
             return jsonify(status), 200 if status["ready"] else 503
 
     return app
@@ -376,8 +376,11 @@ async def orchestrator(args, alarm_mgr, ves_messages):
     )
     pm_metrics = PmMetrics(state, args.profile, pm_files, metrics_monitor)
     if mplane_session:
+        # registered first: start-up step 16 retrieves the O-RU information
+        # before the O-RU is configured (O-RAN WG4 M-plane specification, Figure 6.1-1)
+        mplane_session.register_cycle_handler(record_ru_info(state))
         if args.ru_provision:
-            # registered first: the base configuration must exist before anything
+            # registered next: the base configuration must exist before anything
             # else that registers on the cycle seam touches the O-RU
             provisioner = RuProvisioner(
                 args.ru_provision,

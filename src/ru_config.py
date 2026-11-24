@@ -9,6 +9,8 @@ It is a library module shared by the stand-alone RU controller CLI and by the O1
 --ru_forward path.
 """
 
+# pylint: disable=too-many-lines
+
 import logging
 import re
 import time
@@ -78,6 +80,40 @@ def _measurement_objects_in_error(err, candidates):
     return [obj for obj in candidates if re.search(rf"\b{re.escape(obj)}\b", text)]
 
 
+def parse_ru_info(hardware_data, operations_data, sync_state=None):
+    """Flatten the O-RU information of the O-RAN WG4 M-plane specification, clause 15.1.
+
+    hardware_data and operations_data are the parsed ietf-hardware and
+    o-ran-operations operational-info replies. The O-RU is the hardware
+    component carrying the o-ran-hardware product-code (mandatory on the
+    O-RAN-RADIO component); without one the hardware leaves are None rather
+    than another component's. Absent leaves are None, and so is
+    restart_datetime in FREERUN, where the O-RU may report an invalid one.
+    """
+    components = ensure_list((hardware_data.get("hardware") or {}).get("component"))
+    radio: dict = next((item for item in components if item.get("product-code")), {})
+    operational_info = operations_data.get("operational-info") or {}
+    declarations = operational_info.get("declarations") or {}
+    operational_state = operational_info.get("operational-state") or {}
+    return {
+        "mfg_name": radio.get("mfg-name"),
+        "model_name": radio.get("model-name"),
+        "serial_num": radio.get("serial-num"),
+        "software_rev": radio.get("software-rev"),
+        "product_code": radio.get("product-code"),
+        "ru_instance_id": declarations.get("ru-instance-id"),
+        "supported_mplane_version": declarations.get("supported-mplane-version"),
+        "supported_cusplane_version": declarations.get("supported-cusplane-version"),
+        "supported_header_mechanism": [
+            {"protocol": item.get("protocol"), "protocol_version": item.get("protocol-version")}
+            for item in ensure_list(declarations.get("supported-header-mechanism"))
+        ],
+        "restart_cause": operational_state.get("restart-cause"),
+        "restart_datetime": None if sync_state == "FREERUN" else operational_state.get("restart-datetime"),
+        "sync_state": sync_state,
+    }
+
+
 class RuConfig:  # pylint: disable=too-many-public-methods,too-many-instance-attributes
     """
     A class for configuring ORAN radio units over NETCONF/Mplane interface.
@@ -112,6 +148,8 @@ class RuConfig:  # pylint: disable=too-many-public-methods,too-many-instance-att
             "urn:ietf:params:xml:ns:yang:ietf-interfaces": None,
             "urn:o-ran:interfaces:1.0": None,
             "urn:ietf:params:xml:ns:yang:ietf-hardware": None,
+            "urn:o-ran:hardware:1.0": None,
+            "urn:o-ran:operations:1.0": None,
             "urn:o-ran:sync:1.0": None,
             "urn:o-ran:delay:1.0": None,
             "urn:o-ran:module-cap:1.0": None,
@@ -696,10 +734,32 @@ class RuConfig:  # pylint: disable=too-many-public-methods,too-many-instance-att
         interfaces_filter = """<interfaces xmlns="urn:ietf:params:xml:ns:yang:ietf-interfaces"/>"""
         return self._get_and_print_config(interfaces_filter, "IETF interfaces", strict=strict)
 
-    def get_ietf_hardware(self):
-        """Get IETF hardware configuration from the radio unit."""
+    def get_ietf_hardware(self, strict=False):
+        """Get ietf-hardware data from the radio unit (operational <get>); strict re-raises read failures.
+
+        Operational because mfg-name, serial-num, software-rev and the
+        o-ran-hardware product-code are config false.
+        """
         hardware_filter = """<hardware xmlns="urn:ietf:params:xml:ns:yang:ietf-hardware"/>"""
-        return self._get_and_print_config(hardware_filter, "IETF hardware")
+        return self._get_and_print_config(hardware_filter, "IETF hardware", operational=True, strict=strict)
+
+    def get_ru_info(self, strict=False):
+        """The O-RU information of the O-RAN WG4 M-plane specification, clause 15.1, as parse_ru_info.
+
+        Start-up step 16 (Figure 6.1-1) retrieves it before the O-RU is
+        configured. restart_datetime is None in FREERUN: the O-RU may report
+        an invalid one and corrects it once synchronized. strict re-raises
+        read failures.
+        """
+        operations_filter = """<operational-info xmlns="urn:o-ran:operations:1.0"/>"""
+        operations = self._get_and_print_config(
+            operations_filter, "ORAN operational info", operational=True, strict=strict
+        )
+        return parse_ru_info(
+            self.get_ietf_hardware(strict) or {},
+            operations or {},
+            self.get_sync_status(strict).get("sync_state"),
+        )
 
     def get_oran_sync(self):
         """Get ORAN sync configuration from the radio unit."""
@@ -891,7 +951,7 @@ class RuConfig:  # pylint: disable=too-many-public-methods,too-many-instance-att
                 delay_data = self.get_oran_delay_management() or {}
             else:
                 logging.info("O-RU does not advertise o-ran-delay-management; DU timing windows are not derived")
-            self.get_ietf_hardware()
+            logging.info("O-RU information: %s", self.get_ru_info())
             self.get_oran_sync()
 
             try:

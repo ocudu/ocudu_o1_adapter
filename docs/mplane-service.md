@@ -135,8 +135,9 @@ timeout (30 s) before the listener waits for the next dial-in.
 
 ## Provision-on-connect (`ru_provisioner.py`)
 
-`--ru_provision_config <yaml>` names a full-config file applied as the first
-cycle handler on **every** connect cycle. That is the recovery model: an O-RU
+`--ru_provision_config <yaml>` names a full-config file applied by a cycle
+handler on **every** connect cycle, right after the O-RU information is read.
+That is the recovery model: an O-RU
 reboot drops the session and returns with an empty datastore, so
 reconnect-and-reprovision heals it, and NETCONF merges make re-provisioning an
 already-configured O-RU a no-op. The file is validated when the adapter starts
@@ -392,7 +393,12 @@ onto active carriers — reads the adapter's HTTP port (5000, or `--http_port`).
 $ curl -s http://localhost:5000/ru/status
 {"session": "SUPERVISED", "provisioning": {"phase": "ACTIVE", "sync_state": "LOCKED",
  "carriers": {"Rx-Array-Carrier-00": "READY", "Tx-Array-Carrier-00": "READY"},
- "updated_at": "2026-10-30T12:20:05Z"}, "ready": true}
+ "updated_at": "2026-10-30T12:20:05Z"}, "ready": true,
+ "ru_info": {"mfg_name": "VendorA", "model_name": "ORUAA100", "serial_num": "FR1918010111",
+ "software_rev": "2.1.0", "product_code": "ORUAA100", "ru_instance_id": "VendorA_ORUAA100_FR1918010111",
+ "supported_mplane_version": "22.0.0", "supported_cusplane_version": "19.0.0",
+ "supported_header_mechanism": [{"protocol": "ECPRI", "protocol_version": "1.0"}],
+ "restart_cause": "POWER-ON", "restart_datetime": "2026-10-30T12:15:41Z", "sync_state": "LOCKED"}}
 ```
 
 `/ru/status` always answers 200; `/ru/ready` answers the same body with 200
@@ -420,6 +426,17 @@ carriers are not the adapter's, and a supervised session is ready. The
 outcome is the provisioner's view at the end of its cycle: a carrier the O-RU
 deactivates later, or a sync loss, shows in the fault bridge's alarms, not
 here.
+
+`ru_info` is the O-RU information of M-plane specification clause 15.1, read
+on every connect cycle before anything else touches the O-RU (start-up step
+16): the O-RU's `ietf-hardware` component (the one carrying the
+`o-ran-hardware` product-code), the `o-ran-operations` declarations and
+operational state, and the sync-state. It is `null` before the first cycle;
+leaves the O-RU does not expose are `null`. `restart_datetime` is `null` while
+`sync_state` is FREERUN, as the O-RU may then report an invalid one; the
+provisioner reads `ru_info` again once sync-state is LOCKED, so without
+`--ru_provision_config` it stays `null` for an O-RU that connects in FREERUN.
+A `restart_cause` of SUPERVISION-WATCHDOG is also logged as a warning.
 
 ## Running it
 

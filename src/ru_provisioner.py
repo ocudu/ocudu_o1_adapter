@@ -81,9 +81,10 @@ PHASE_ACTIVE = "ACTIVE"  # activated, every carrier READY
 PHASE_REJECTED = "REJECTED"  # the O-RU rejected an edit or a strict read (rpc-error)
 
 
-def ru_status(session_state, ru_provision, provisioning):
+def ru_status(session_state, ru_provision, provisioning, ru_info=None):
     """The O-RU's readiness as the adapter reports it, from the session's
-    state and the provisioner's outcome.
+    state and the provisioner's outcome, with the O-RU information
+    (record_ru_info) read on this connect cycle.
 
     Ready means the M-plane session is SUPERVISED and, when the adapter
     provisions the O-RU, this cycle activated the carriers and every one of
@@ -97,7 +98,30 @@ def ru_status(session_state, ru_provision, provisioning):
         "session": session,
         "provisioning": dict(ru_provision) if provisioning else None,
         "ready": ready,
+        "ru_info": dict(ru_info) if ru_info else None,
     }
+
+
+def record_ru_info(app_state):
+    """A cycle handler storing the O-RU information (RuConfig.get_ru_info) in app_state.ru_info.
+
+    Registered first on the cycle seam: start-up step 16 of the O-RAN WG4
+    M-plane specification (Figure 6.1-1) retrieves the O-RU information
+    before the O-RU is configured. Reads are not strict, so an O-RU that
+    lacks a module reports None fields instead of recycling the session.
+    """
+    return lambda ru_config: store_ru_info(app_state, ru_config)
+
+
+def store_ru_info(app_state, ru_config):
+    """Read the O-RU information into app_state.ru_info, logging it and a watchdog restart."""
+    info = ru_config.get_ru_info()
+    app_state.ru_info = info
+    logging.info("O-RU information: %s", info)
+    if info.get("restart_cause") == "SUPERVISION-WATCHDOG":
+        logging.warning(
+            "O-RU last restarted at %s because its supervision watchdog expired", info.get("restart_datetime")
+        )
 
 
 class RuProvisioner:  # pylint: disable=too-few-public-methods,too-many-instance-attributes
@@ -135,9 +159,9 @@ class RuProvisioner:  # pylint: disable=too-few-public-methods,too-many-instance
     def provision(self, ru_config):
         """Provision the O-RU, activating carriers only once sync is LOCKED.
 
-        Suitable for MplaneSession.register_cycle_handler (registered first,
-        so the base configuration exists before anything else on the cycle
-        seam touches the O-RU). NETCONF transport failures propagate and
+        Suitable for MplaneSession.register_cycle_handler (registered right
+        after record_ru_info, so the base configuration exists before anything
+        else on the cycle seam touches the O-RU). NETCONF transport failures propagate and
         recycle the session; an rpc-error reply is alive-but-rejected (an
         unsupported optional leaf, a NACM deny, a name mismatch, a strict read
         the O-RU refuses) and does NOT recycle — the reconnect would re-push
@@ -166,6 +190,9 @@ class RuProvisioner:  # pylint: disable=too-few-public-methods,too-many-instance
                 )
                 self._record(PHASE_SYNC_NOT_LOCKED)
                 return
+            if self.app_state is not None:
+                # an O-RU corrects restart-datetime once synchronized (o-ran-operations, revision 2026-07-02)
+                store_ru_info(self.app_state, ru_config)
             ru_config.activate_full_config(config)
             states = self._wait_for_carriers_ready(ru_config)
             receipt = ", ".join(f"{name}={state}" for name, state in sorted(states.items())) or "none exposed"

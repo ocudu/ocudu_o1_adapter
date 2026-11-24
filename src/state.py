@@ -37,5 +37,8 @@ class AppState:  # pylint: disable=too-many-instance-attributes
         default_factory=lambda: {"phase": "NOT_PROVISIONED", "sync_state": None, "carriers": {}, "updated_at": None}
     )
 
+    # the O-RU information read on the current connect cycle (ru_config.parse_ru_info); empty before the first
+    ru_info: Dict[str, Any] = field(default_factory=dict)
+
     restart_req = False
     ws_connects = 0  # WS sessions opened so far; a new one may face a restarted gNB
