@@ -39,9 +39,14 @@ In another console use `curl` to check the config healthiness:
 
 It should report the config to be healthy.
 
-Make a config modifcation to the `running` datastore and rerun the command. It should now report `Error code 400` config unhealthy. This status can be used to trigger a restart of the DU container application.
+A config change that OCUDU cannot apply at runtime makes the adapter write the new config file and then send
+OCUDU the `quit` command over the remote-control WebSocket, so OCUDU exits and its supervisor (e.g. the kubelet)
+starts it again with the new file. Until `quit` has been sent, the change is pending and `/config-healthy` reports
+`Error code 400` config unhealthy. Without a WebSocket session (OCUDU not running yet, or its remote control not
+answering) `quit` is sent as the first command of the next session, so a liveness probe on `/config-healthy` restarts
+an OCUDU whose remote control stays unreachable. Give such a probe more time than OCUDU needs to start.
 
-To reset the health status send the following command to the server:
+To reset the health status by hand send the following command to the server:
 
 `$ curl -H 'Content-Type: application/json' -d '{ "restarted": True}' -X POST http://localhost:5000/restarted`
 

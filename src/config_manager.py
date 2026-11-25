@@ -222,7 +222,6 @@ class ConfigManager:
     """
 
     _RUNTIME_UPDATABLE_PARAMS = ["ssb_block_power_dbm", "RRMPolicyRatio", "PerfMetricJob", "CESManagementFunction"]
-    _FULL_RESTART_TIMEOUT = 30
     _CELL_SWITCH_TIMEOUT = 30  # seconds for a cell switch-off/on to complete
 
     def __init__(
@@ -311,34 +310,22 @@ class ConfigManager:
             logging.debug("Only runtime updatable parameters changed, no need to restart application")
             await self.update_runtime_config(raw_config, diff)
             self.write_full_config(raw_config, raw_xml)
-        else:
-            # The gNB reads the rendered file when it starts again: render this change
-            # before asking it to quit, so the restart runs on it and not on the file of
-            # the previous render.
-            logging.debug("Full restart needed: rendering the config, then sending quit cmd")
-            self.write_full_config(raw_config, raw_xml)
-            await self._full_restart()
-            # The datastore may have changed while the gNB was away. Handle that as a change of
-            # its own, against the config rendered above: a plain re-render would take a runtime
-            # parameter into the file and the baseline without sending the gNB its command, and
-            # leave a restart-class one waiting for the next restart.
-            await self.process_config_update()
+        elif self.write_full_config(raw_config, raw_xml):
+            # The file first: the restarted gNB reads it.
+            self._request_restart()
 
-    async def _full_restart(self):
-        if not self._ws.send_quit_command():
-            logging.warning("Failed to send quit command")
-            self.state.restart_req = True
+    def _request_restart(self):
+        """Have the gNB restart to load the new config file.
+
+        The restart stays pending (restart_req, /config-healthy NOK) until the WS sender has handed the quit command
+        to the gNB. Without a WS session the next session sends it as its first command, because a gNB that is still
+        starting may have read the file before it changed."""
+        self.state.restart_req = True
+        if self.state.session_state.get("ws_connected"):
+            logging.info("Full restart needed, sending quit cmd")
+            self._ws.send_quit_command()
         else:
-            # Mark restart requested immediately for health endpoint consumers.
-            self.state.restart_req = True
-            logging.info("Waiting for the reboot to complete ..")
-            start_time = asyncio.get_running_loop().time()
-            while not self.state.session_state.get("ws_connected"):
-                if asyncio.get_running_loop().time() - start_time > self._FULL_RESTART_TIMEOUT:
-                    logging.warning("Timed out waiting for WebSocket reconnect")
-                    self.state.restart_req = True
-                    return
-                await asyncio.sleep(1)
+            logging.info("Full restart needed, quit cmd pending until the WebSocket connects")
 
     async def update_runtime_config(self, raw_config, diff):
         """

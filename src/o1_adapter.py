@@ -17,7 +17,6 @@ Usage:
 
 import argparse
 import asyncio
-import json
 import logging
 import os
 import signal
@@ -40,7 +39,7 @@ from password_files import read_password_files
 from pm_files import PmFiles
 from pm_metrics import PmMetrics
 from ptp_monitor import ptp_health_checker_consumer, ptp_log_monitor
-from remote_commands import fail_ws_replies, resolve_ws_reply
+from remote_commands import fail_ws_replies, QUIT_COMMAND, resolve_ws_reply, session_start_command
 from rpc_log import add_rpc_log_argument, enable_rpc_log
 from ru_config import ROLE_SUDO, ROLES
 from ru_fm_bridge import RuFaultBridge
@@ -240,8 +239,7 @@ async def _run_ws_session(ws, state: AppState, pm_metrics: PmMetrics):
         state.ws_send_queue.task_done()
     fail_ws_replies(state.ws_replies)
 
-    # Subscribe to metrics
-    state.ws_send_queue.put_nowait(json.dumps({"cmd": "metrics_subscribe"}))
+    state.ws_send_queue.put_nowait(session_start_command(state.restart_req))
 
     # Sender task: push messages from queue to WS
     async def sender():
@@ -252,6 +250,8 @@ async def _run_ws_session(ws, state: AppState, pm_metrics: PmMetrics):
             except websockets.exceptions.ConnectionClosed:
                 break
             logging.debug(f"TXed WS: {msg}")
+            if msg == QUIT_COMMAND:  # the gNB restarts and reads the current config file
+                state.restart_req = False
 
     # Receiver task: print WS incoming messages
     async def receiver():

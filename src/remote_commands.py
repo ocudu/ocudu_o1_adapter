@@ -13,6 +13,7 @@ from collections import deque
 from typing import Any, Deque, Dict
 
 WS_REPLY_TIMEOUT = 5  # seconds
+QUIT_COMMAND = json.dumps({"cmd": "quit"})
 
 
 def resolve_ws_reply(replies: Dict[str, Deque[asyncio.Future]], msg: str):
@@ -29,6 +30,15 @@ def resolve_ws_reply(replies: Dict[str, Deque[asyncio.Future]], msg: str):
         # A timed-out request stays queued (cancelled), so a late reply still pops its own slot.
         if not future.done():
             future.set_result(data)
+
+
+def session_start_command(restart_pending: bool) -> str:
+    """The first command of a new WS session: quit for a config change the gNB has not restarted for yet (it may
+    have read the config file before the change), else the metrics subscription."""
+    if restart_pending:
+        logging.info("Restart pending, sending quit cmd")
+        return QUIT_COMMAND
+    return json.dumps({"cmd": "metrics_subscribe"})
 
 
 def fail_ws_replies(replies: Dict[str, Deque[asyncio.Future]]):
@@ -88,7 +98,8 @@ class WsRemoteCommands:
         Returns:
             bool: True if quit command was successful and connection closed properly,
         """
-        return self._send_ws_message({"cmd": "quit"})
+        self.send_queue.put_nowait(QUIT_COMMAND)
+        return True
 
     def send_metrics_subscribe(self) -> Any:
         """Request the gNB to (re-)emit its metric snapshot."""
