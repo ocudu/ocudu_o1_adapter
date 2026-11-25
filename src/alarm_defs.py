@@ -57,6 +57,14 @@ class AlarmId(IntEnum):
         "communicationsSubsystemFailure",
     )
 
+    # the gNB refused metrics_subscribe: no PM data and no metrics alarms
+    METRICS_SUBSCRIPTION_FAILURE = (
+        1005,
+        AlarmType.PROCESSING,
+        AlarmSeverity.MAJOR,
+        "configurationOrCustomizationError",
+    )
+
     # Alarm ID range 2000-2999 reserved for 3GPP alarms
     AMF_CONNECTION_LOSS = (
         2001,

@@ -374,7 +374,7 @@ async def orchestrator(args, alarm_mgr, ves_messages):
             fh_late_percent=args.metrics_fh_late_percent,
         ),
     )
-    pm_metrics = PmMetrics(state, args.profile, pm_files, metrics_monitor)
+    pm_metrics = PmMetrics(state, args.profile, pm_files, metrics_monitor, alarm_mgr)
     if mplane_session:
         # registered first: start-up step 16 retrieves the O-RU information
         # before the O-RU is configured (O-RAN WG4 M-plane specification, Figure 6.1-1)

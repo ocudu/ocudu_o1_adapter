@@ -18,6 +18,8 @@ from typing import Any, Optional
 
 import aiohttp
 
+from alarm_defs import AlarmId
+from alarm_manager import AlarmManager
 from metrics_monitor import MetricsMonitor
 from netconf_to_yaml import active_job_ids
 from pm_files import PmFiles
@@ -190,11 +192,13 @@ class PmMetrics:
         profile: str = "gnb",
         pm_files: Optional[PmFiles] = None,
         metrics_monitor: Optional[MetricsMonitor] = None,
+        alarm_mgr: Optional[AlarmManager] = None,
     ):
         self._state = state
         self._profile = profile
         self._pm_files = pm_files
         self._metrics_monitor = metrics_monitor
+        self._alarm_mgr = alarm_mgr
         self._loop: Optional[asyncio.AbstractEventLoop] = None  # bound by run_pusher
 
     def bind_loop(self) -> None:
@@ -219,8 +223,8 @@ class PmMetrics:
 
         if data.get("cmd"):
             logging.debug("WS command response: %s", data)
-            if data["cmd"] == "metrics_subscribe" and "error" not in data:
-                _check_metrics_version(data.get("result"))
+            if data["cmd"] == "metrics_subscribe":
+                self._handle_metrics_subscribe(data)
             return
 
         for key in ("cu-cp", "du", "cells"):
@@ -236,6 +240,19 @@ class PmMetrics:
         if not active_jobs:
             return
         self._stream_metrics(_flatten_metrics(data), active_jobs)
+
+    def _handle_metrics_subscribe(self, reply: dict) -> None:
+        """Raise an alarm while the gNB refuses metrics_subscribe: it then sends no metrics at all."""
+        if "error" in reply:
+            # OCUDU registers the command only with metrics.enable_json set
+            message = f"gNB refused metrics_subscribe ({reply['error']}): no PM data, is metrics.enable_json set?"
+            logging.error(message)
+            if self._alarm_mgr:
+                self._alarm_mgr.set_alarm(AlarmId.METRICS_SUBSCRIPTION_FAILURE, message=message)
+            return
+        if self._alarm_mgr:
+            self._alarm_mgr.clear_alarm(AlarmId.METRICS_SUBSCRIPTION_FAILURE, message="gNB accepted metrics_subscribe")
+        _check_metrics_version(reply.get("result"))
 
     def handle_ru_metrics(self, metrics: list) -> None:
         """Stream O-RU metric samples through the PM-job filter and push queue.
