@@ -5,8 +5,8 @@
 {% include "_header.yaml" %}
 {% include "_cu_cp.yaml" %}
 {% if cucp_config.f1ap is defined %}
-  f1ap:
-    bind_addrs: {{ cucp_config.f1ap.bind_addrs }}
+  f1ap:{% for key, value in cucp_config.f1ap.items() %}
+    {{ key }}: {{ value }}{% endfor %}
 {% endif %}
 
 {% include "_cu_up.yaml" %}

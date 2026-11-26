@@ -14,10 +14,10 @@ rendering, RU forwarding) lives in config_manager.
 """
 
 import logging
-from datetime import datetime, timezone
 from typing import Any, Dict, List
 
-from xml_utils import ensure_list
+from mobility_to_yaml import extract_cucp_mobility_config
+from xml_utils import ensure_list, timestamp_to_unix_ms
 
 # pylint: disable=logging-fstring-interpolation
 # The extraction functions mirror the shape of the NRM tree they walk, so several of them
@@ -41,41 +41,6 @@ def parse_sd(sd):
     # 3GPP SD is 3 octets; YANG model encodes it as colon-separated hex bytes
     # (e.g. "ff:ff:ff"). Strip the separators before parsing as a hex integer.
     return int(sd.replace(":", ""), 16)
-
-
-def _timestamp_to_unix_ms(value):
-    """Normalise a YANG timestamp leaf to Unix milliseconds as int.
-
-    Used for every union(date-and-time, uint64) timestamp we forward: mobility t1_thres and the
-    NTN epochTime / t_service / t_service_start. The gNB's own ISO 8601 parser accepts no timezone
-    designator and assumes UTC, so an RFC 3339 value with a 'Z' or a numeric offset cannot be
-    passed through verbatim; Unix ms is the one encoding both sides read unambiguously.
-    """
-    text = str(value).strip()
-    if text.lstrip("-").isdigit():
-        return int(text)
-    dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return int(dt.timestamp() * 1000)
-
-
-def _coerce_xml_value(value):
-    """Convert xmltodict scalars to YAML-friendly Python values."""
-    # Recursively walk dicts/lists and turn numeric-looking strings into int/float.
-    if isinstance(value, dict):
-        return {key: _coerce_xml_value(val) for key, val in value.items()}
-    if isinstance(value, list):
-        return [_coerce_xml_value(val) for val in value]
-    if isinstance(value, str):
-        text = value.strip()
-        if text.lstrip("-").isdigit():
-            return int(text)
-        try:
-            return float(text)
-        except ValueError:
-            return value
-    return value
 
 
 def extract_top_level_config(raw_config):
@@ -150,6 +115,30 @@ _ORBITAL_LEAVES = {
 }
 
 
+# Leaf-lists under the cell extensions _flow renders: xmltodict gives a single value as a plain scalar.
+_FLOW_LEAF_LISTS = ("sib_mapping",)
+
+
+def _flow(value, key=None):
+    """Render a datastore value as YAML flow text: a container as a flow mapping, a list as a flow sequence
+    of its entries without their 'id' ordering key, a leaf-list as a flow sequence and a leaf as itself.
+
+    xmltodict cannot tell a one-entry list from a container: a dict with an 'id' key is a list entry (every
+    list under the cell extensions is keyed by 'id', no container has one)."""
+    if isinstance(value, dict) and "id" in value:
+        value = [value]
+    if isinstance(value, dict):
+        return _flow_mapping({k: _flow(v, k) for k, v in value.items()})
+    if isinstance(value, list):
+        items = [
+            _flow({k: v for k, v in item.items() if k != "id"}) if isinstance(item, dict) else item for item in value
+        ]
+        return "[" + ", ".join(str(item) for item in items) + "]"
+    if key in _FLOW_LEAF_LISTS:
+        return f"[{value}]"
+    return value
+
+
 def _flow_mapping(fields):
     """Render a dict as a YAML flow mapping so the template's 2-level loop can emit it.
 
@@ -203,7 +192,7 @@ def extract_ntn_satellites(raw_config):
                         logging.warning(f"Skipping NTN satellite with unparsable satelliteId: {e}")
                         continue
                 if "epochTime" in entry:
-                    satellite["epoch_timestamp"] = _timestamp_to_unix_ms(entry["epochTime"])
+                    satellite["epoch_timestamp"] = timestamp_to_unix_ms(entry["epochTime"])
 
                 ecef = _ephemeris_arm(entry.get("positionVelocity"), _ECEF_LEAVES)
                 if ecef:
@@ -439,26 +428,9 @@ def extract_cells_config(raw_config):
 
         try:
             sib_ext = nc_cell_extension["ocudu_nrcelldu_sib_extensions"]
-            sib_fields = {}
-            for key, value in sib_ext.items():
-                if key in ("etws", "cmas"):
-                    # Nested sub-container -> YAML flow mapping so the template's 2-level loop renders it.
-                    sib_fields[key] = _flow_mapping(value)
-                elif key == "si_sched_info":
-                    # List of SI-message entries -> flow sequence of flow mappings. Drop the ordering key
-                    # and render the sib_mapping leaf-list as an inline integer list.
-                    entries = value if isinstance(value, list) else [value]
-                    rendered = []
-                    for entry in entries:
-                        fields = {k: v for k, v in entry.items() if k != "id"}
-                        mapping = fields.get("sib_mapping")
-                        if mapping is not None:
-                            mapping = mapping if isinstance(mapping, list) else [mapping]
-                            fields["sib_mapping"] = "[" + ", ".join(str(int(m)) for m in mapping) + "]"
-                        rendered.append(_flow_mapping(fields))
-                    sib_fields[key] = "[" + ", ".join(rendered) + "]"
-                else:
-                    sib_fields[key] = value
+            # Nested containers and lists render as YAML flow collections, so the template's 2-level loop
+            # can emit them; the lists' 'id' keys only order the entries in the datastore.
+            sib_fields = {key: _flow(value, key) for key, value in sib_ext.items() if not key.startswith("@")}
             new_du_cell["sib"] = sib_fields
         except (KeyError, TypeError) as e:
             logging.warning(f"Couldn't extract OCUDU SIB config extensions: {e}")
@@ -470,11 +442,11 @@ def extract_cells_config(raw_config):
                 if key.startswith("@"):  # skip xmltodict namespace attrs (@xmlns)
                     continue
                 if key == "t_service":
-                    ntn_fields[key] = _timestamp_to_unix_ms(value)
+                    ntn_fields[key] = timestamp_to_unix_ms(value)
                 elif key == "sat_switch_with_resync":
                     switch = dict(value)
                     if "t_service_start" in switch:
-                        switch["t_service_start"] = _timestamp_to_unix_ms(switch["t_service_start"])
+                        switch["t_service_start"] = timestamp_to_unix_ms(switch["t_service_start"])
                     ntn_fields[key] = _flow_mapping(switch)
                 elif key == "ncells":
                     # idx sets the order of the neighbour list; the gNB takes a plain list without it.
@@ -765,11 +737,24 @@ def extract_cucp_config(raw_config, du_cells=None):
         if security:
             cucp_config["security"] = {k: v for k, v in security.items() if not k.startswith("@")}
 
-        for ep, key in (("EP_E1", "e1ap"), ("EP_F1C", "f1ap")):
+        # cu_cp.xnap: the timers; the Xn gateways are not in the model.
+        xnap = cucp_ext.get("xnap")
+        if xnap:
+            cucp_config["xnap"] = {k: v for k, v in xnap.items() if not k.startswith("@")}
+
+        for ep, key, ext_key in (
+            ("EP_E1", "e1ap", "ocudu_ep_e1_extensions"),
+            ("EP_F1C", "f1ap", "ocudu_ep_f1c_extensions"),
+        ):
             try:
-                cucp_config[key] = {"bind_addrs": nc_cucp_config[ep]["attributes"]["localAddress"]["ipAddress"]}
+                ep_attrs = nc_cucp_config[ep]["attributes"]
+                cucp_config[key] = {"bind_addrs": ep_attrs["localAddress"]["ipAddress"]}
             except KeyError:
-                pass
+                continue
+            # The OCUDU endpoint extension mirrors the rest of cu_cp.e1ap / cu_cp.f1ap (procedure_timeout)
+            for field, value in (ep_attrs.get(ext_key) or {}).items():
+                if not field.startswith("@"):
+                    cucp_config[key][field] = value
     except KeyError as e:
         logging.warning(f"Couldn't extract CU-CP config: {e}")
 
@@ -781,119 +766,6 @@ def extract_cucp_config(raw_config, du_cells=None):
         logging.warning(f"Couldn't extract CU-CP mobility config: {e}")
 
     return cucp_config
-
-
-def extract_cucp_mobility_config(raw_config):
-    """Extract cu_cp.mobility from the NETCONF tree.
-
-    Returns a dict mirroring the gNB YAML mobility block, or None if no
-    mobility extension data is present.
-    """
-    try:
-        nc_cucp = raw_config["data"]["ManagedElement"]["GNBCUCPFunction"]
-    except KeyError:
-        return None
-
-    mob_ext = nc_cucp.get("ocudu_gnbcucpfunction_mobility_extensions")
-    cucp_attrs = nc_cucp["attributes"]
-
-    # NCI = (gNBId << (36 - gNBIdLength)) | cellLocalId per 3GPP TS 38.300.
-    gnb_id = int(cucp_attrs["gNBId"])
-    gnb_id_length = int(cucp_attrs["gNBIdLength"])
-    cell_id_shift = 36 - gnb_id_length
-
-    nrcellcu_list = ensure_list(nc_cucp.get("NRCellCU"))
-
-    nci_by_id = {}
-    for nrcellcu in nrcellcu_list:
-        local_id = int(nrcellcu["attributes"]["cellLocalId"])
-        nci_by_id[str(nrcellcu["id"])] = (gnb_id << cell_id_shift) | local_id
-
-    report_configs = []
-    if mob_ext:
-        for rc in ensure_list(mob_ext.get("report_configs")):
-            entry = {}
-            for key in (
-                "report_cfg_id",
-                "report_type",
-                "periodic_ho_rsrp_offset_db",
-                "event_triggered_report_type",
-                "meas_trigger_quantity",
-                "meas_trigger_quantity_threshold_db",
-                "meas_trigger_quantity_threshold_2_db",
-                "meas_trigger_quantity_offset_db",
-                "hysteresis_db",
-                "time_to_trigger_ms",
-                "t312",
-                "distance_thresh_from_ref1_km",
-                "distance_thresh_from_ref2_km",
-                "hysteresis_location_km",
-                "ref_location1",
-                "ref_location2",
-                "t1_thres",
-                "duration_s",
-                "report_interval_ms",
-            ):
-                if key in rc:
-                    value = rc[key]
-                    if key == "t1_thres":
-                        value = _timestamp_to_unix_ms(value)
-                    else:
-                        value = _coerce_xml_value(value)
-                    entry[key] = value
-            if entry:
-                report_configs.append(entry)
-
-    mobility_cells = []
-    for nrcellcu in nrcellcu_list:
-        nci = nci_by_id.get(str(nrcellcu.get("id")))
-        if nci is None:
-            continue
-
-        cellcu_mob = nrcellcu.get("attributes", {}).get("ocudu_nrcellcu_mobility_extensions") or {}
-        relations = ensure_list(nrcellcu.get("NRCellRelation"))
-
-        cell_entry: Dict[str, Any] = {"nr_cell_id": f"0x{nci:x}"}
-        if "periodic_report_cfg_id" in cellcu_mob:
-            cell_entry["periodic_report_cfg_id"] = int(cellcu_mob["periodic_report_cfg_id"])
-
-        ncells = []
-        for rel in relations:
-            rel_attrs = rel.get("attributes", {})
-            # Resolve the adjacentNRCellRef DN (e.g. "...,NRCellCU=nrcellcu2") to the target's NCI.
-            dn = rel_attrs.get("adjacentNRCellRef") or ""
-            target_nci = None
-            for component in str(dn).split(","):
-                stripped = component.strip()
-                if stripped.startswith("NRCellCU="):
-                    target_nci = nci_by_id.get(stripped.split("=", 1)[1].strip())
-                    break
-            if target_nci is None:
-                continue
-            ncell: Dict[str, Any] = {"nr_cell_id": f"0x{target_nci:x}"}
-            refs = rel_attrs.get("ocudu_nrcellrelation_mobility_extensions", {}).get("report_config_refs")
-            if refs is not None:
-                ncell["report_configs"] = [int(r) for r in ensure_list(refs)]
-            ncells.append(ncell)
-        if ncells:
-            cell_entry["ncells"] = ncells
-
-        if "periodic_report_cfg_id" in cell_entry or "ncells" in cell_entry:
-            mobility_cells.append(cell_entry)
-
-    mobility: Dict[str, Any] = {}
-    if mob_ext and "trigger_handover_from_measurements" in mob_ext:
-        mobility["trigger_handover_from_measurements"] = str(mob_ext["trigger_handover_from_measurements"]).lower()
-    if mob_ext and "trigger_cho_on_ue_setup" in mob_ext:
-        mobility["trigger_cho_on_ue_setup"] = str(mob_ext["trigger_cho_on_ue_setup"]).lower()
-    if mob_ext and "cho_timeout_ms" in mob_ext:
-        mobility["cho_timeout_ms"] = int(mob_ext["cho_timeout_ms"])
-    if mobility_cells:
-        mobility["cells"] = mobility_cells
-    if report_configs:
-        mobility["report_configs"] = report_configs
-
-    return mobility or None
 
 
 def extract_cuup_config(raw_config):
@@ -931,6 +803,8 @@ def extract_cuup_config(raw_config):
             cuup_config[key] = {"socket": [{"bind_addr": attrs["localAddress"]["ipAddress"]}]}
         except KeyError:
             continue
+        if ep == "EP_NgU" and "no_core" in (attrs.get("ocudu_ep_ngu_extensions") or {}):
+            cuup_config[key]["no_core"] = attrs["ocudu_ep_ngu_extensions"]["no_core"]
         # F1-U carries optional GTP-U bind/peer UDP ports (OCUDU EP_F1U extension). When
         # absent the gNB applies its own default (2152), so only emit them when set.
         if ep == "EP_F1U":

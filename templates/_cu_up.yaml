@@ -12,6 +12,9 @@ cu_up:
 {% endif %}
 {% if cuup_config.ngu is defined %}
   ngu:
+{% if cuup_config.ngu.no_core is defined %}
+    no_core: {{ cuup_config.ngu.no_core }}
+{% endif %}
     socket:
 {% for s in cuup_config.ngu.socket %}      - bind_addr: {{ s.bind_addr }}
 {% endfor %}

@@ -45,34 +45,48 @@ cu_cp:
   rrc:{% for key, value in cucp_config.rrc.items() %}
     {{ key }}: {{ value }}{% endfor %}
 {% endif %}
+{% if cucp_config.xnap is defined %}
+  xnap:{% for key, value in cucp_config.xnap.items() %}
+    {{ key }}: {{ value }}{% endfor %}
+{% endif %}
 {% if cucp_config.security is defined %}
   security:{% for key, value in cucp_config.security.items() %}
     {{ key }}: {{ value }}{% endfor %}
 {% endif %}
 {% if cucp_config.mobility is defined %}
   mobility:
+    {% if cucp_config.mobility.trigger_handover_from_measurements is defined -%}
     trigger_handover_from_measurements: {{ cucp_config.mobility.trigger_handover_from_measurements }}
+    {% endif -%}
     {% if cucp_config.mobility.trigger_cho_on_ue_setup is defined -%}
     trigger_cho_on_ue_setup: {{ cucp_config.mobility.trigger_cho_on_ue_setup }}
     {% endif -%}
     {% if cucp_config.mobility.cho_timeout_ms is defined -%}
     cho_timeout_ms: {{ cucp_config.mobility.cho_timeout_ms }}
     {% endif -%}
+    {% if cucp_config.mobility.cells is defined -%}
     cells:
     {% for cell in cucp_config.mobility.cells -%}
-    - nr_cell_id: {{ cell.nr_cell_id }}
-      periodic_report_cfg_id: {{ cell.periodic_report_cfg_id }}
+    - {% for k, v in cell.items() if k != "ncells" -%}
+      {{ k }}: {{ v }}
+      {% endfor -%}
+      {% if cell.ncells is defined -%}
       ncells:
       {% for ncell in cell.ncells -%}
-      - nr_cell_id: {{ ncell.nr_cell_id }}
-        report_configs: {{ ncell.report_configs }}
-      {% endfor %}
+      - {% for k, v in ncell.items() -%}
+        {{ k }}: {{ v }}
+        {% endfor %}
+      {% endfor -%}
+      {% endif %}
     {% endfor %}
+    {% endif -%}
+    {% if cucp_config.mobility.report_configs is defined -%}
     report_configs:
     {% for rc in cucp_config.mobility.report_configs -%}
     - {% for k, v in rc.items() -%}
       {{ k }}: {{ v }}
       {% endfor %}
     {% endfor %}
+    {% endif -%}
 {% endif %}
 {% endif %}
