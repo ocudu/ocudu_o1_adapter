@@ -237,6 +237,7 @@ class ConfigManager:
         "['NRCellCU']",
     ]
     _CELL_SWITCH_TIMEOUT = 30  # seconds for a cell switch-off/on to complete
+    _RESTART_WAIT = 60  # seconds a change waits for the restart an earlier change asked for
 
     def __init__(
         self,
@@ -323,6 +324,19 @@ class ConfigManager:
         if self.write_full_config(raw_config, raw_xml):
             # The file first: the restarted gNB reads it.
             self._request_restart()
+            await self._wait_for_restart()
+
+    async def _wait_for_restart(self):
+        """Hold back the next change until the gNB has restarted (a new WS session), so a runtime change that
+        follows reaches the restarted gNB over its remote control. Bounded: a gNB that does not come back stops
+        holding up the changes after _RESTART_WAIT seconds."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._RESTART_WAIT
+        while self.state.restart_req or not self.state.session_state.get("ws_connected"):
+            if loop.time() > deadline:
+                logging.warning("The gNB has not restarted yet, going on with the next change")
+                return
+            await asyncio.sleep(0.5)
 
     def _renders_differently(self, raw_config):
         """Whether the new config renders another gNB config file than the last one."""
