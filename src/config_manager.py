@@ -18,10 +18,12 @@ from xml.sax.saxutils import escape
 
 import ncclient
 import xmltodict
+import yaml
 from deepdiff import DeepDiff
 from jinja2 import Environment, exceptions as jinja2_exceptions, FileSystemLoader
 from ncclient.xml_ import to_ele
 
+import live_update
 from netconf_to_yaml import (
     active_job_ids,
     extract_cell_config,
@@ -222,6 +224,18 @@ class ConfigManager:
     """
 
     _RUNTIME_UPDATABLE_PARAMS = ["ssb_block_power_dbm", "RRMPolicyRatio", "PerfMetricJob", "CESManagementFunction"]
+    # Datastore nodes of the SIB2/3/4 and mobility config, which a running gNB takes over sib_update and the
+    # mobility_* commands (live_update); the rendered config decides which commands, or a restart.
+    _LIVE_MARKERS = [
+        "['ocudu_nrcelldu_sib_extensions']['sib2']",
+        "['ocudu_nrcelldu_sib_extensions']['sib3']",
+        "['ocudu_nrcelldu_sib_extensions']['sib4']",
+        "['ocudu_gnbcucpfunction_mobility_extensions']['report_configs']",
+        "['ocudu_nrcellcu_mobility_extensions']",
+        "['NRCellRelation']",
+        "['NRNetwork']",
+        "['NRCellCU']",
+    ]
     _CELL_SWITCH_TIMEOUT = 30  # seconds for a cell switch-off/on to complete
 
     def __init__(
@@ -286,33 +300,74 @@ class ConfigManager:
             self.write_full_config(raw_config, raw_xml)
             return
 
-        # Check if only runtime updatable parameters changed
-        runtime_updatable = True
         logging.debug(f"Config change detected: {diff}")
+        runtime_updatable, live = self._classify(diff)
+
+        if runtime_updatable:
+            logging.debug("Only runtime updatable parameters changed, no need to restart application")
+            old_config = self.last_config
+            await self.update_runtime_config(raw_config, diff)
+            if not live or await self._apply_live(old_config, raw_config):
+                self.write_full_config(raw_config, raw_xml)
+                return
+        if self.write_full_config(raw_config, raw_xml):
+            # The file first: the restarted gNB reads it.
+            self._request_restart()
+
+    def _classify(self, diff):
+        """(runtime updatable, live): whether every changed key is one the running gNB takes without a restart,
+        and whether any of them is a SIB2/3/4 or mobility key, which go over the live remote commands."""
+        live = False
         try:
             for _, change in diff.items():
                 # values_changed/type_changes map path -> change; *_item_added/removed are bare paths
                 for key in change.keys() if isinstance(change, dict) else change:
-                    param_found = False
-                    for item in self._RUNTIME_UPDATABLE_PARAMS:
-                        if item in key:
-                            param_found = True
-                            break
-                    if not param_found:
-                        runtime_updatable = False
-                        break
-
+                    if any(item in key for item in self._RUNTIME_UPDATABLE_PARAMS):
+                        continue
+                    if any(marker in key for marker in self._LIVE_MARKERS):
+                        live = True
+                        continue
+                    return False, False
         except (AttributeError, TypeError) as e:
             logging.debug(f"Couldn't determine if parameters can be updated: {e}")
-            runtime_updatable = False
+            return False, False
+        return True, live
 
-        if runtime_updatable:
-            logging.debug("Only runtime updatable parameters changed, no need to restart application")
-            await self.update_runtime_config(raw_config, diff)
-            self.write_full_config(raw_config, raw_xml)
-        elif self.write_full_config(raw_config, raw_xml):
-            # The file first: the restarted gNB reads it.
-            self._request_restart()
+    async def _apply_live(self, old_config, raw_config):
+        """Apply a SIB2/3/4 or mobility change with sib_update and mobility_* commands; False when it cannot be
+        applied that way (no WebSocket session, a change the commands cannot make, a refused command)."""
+        if not self.state.session_state.get("ws_connected"):
+            logging.info("No WebSocket session for a live SIB/mobility update")
+            return False
+        try:
+            old = live_update.load_rendered(render_yaml(old_config, self._profile, self.template_filename))
+            new = live_update.load_rendered(render_yaml(raw_config, self._profile, self.template_filename))
+            paths = live_update.changed_paths(old, new)
+            others = [path for path in paths if not live_update.is_live_path(path)]
+            if others:
+                raise live_update.LiveUpdateError(f"the change also renders {', '.join(map(str, others[:3]))}")
+            commands = live_update.sib_update_commands(new, paths)
+            if any(live_update.is_live_mobility_path(path) for path in paths):
+                commands += live_update.mobility_commands(old, new)
+        except (
+            live_update.LiveUpdateError,
+            jinja2_exceptions.UndefinedError,
+            yaml.YAMLError,
+            KeyError,
+            ValueError,
+        ) as e:
+            logging.info(f"SIB/mobility change cannot be applied live, restarting: {e}")
+            return False
+        for command in commands:
+            try:
+                reply = await self._ws.request(command)
+            except (asyncio.TimeoutError, ConnectionError) as e:
+                logging.warning(f"{command['cmd']} got no reply, restarting: {e!r}")
+                return False
+            if "error" in reply:
+                return False
+            logging.info(f"Applied {command['cmd']} live")
+        return True
 
     def _request_restart(self):
         """Have the gNB restart to load the new config file.
