@@ -52,10 +52,24 @@ import argparse
 import copy
 import logging
 import sys
-from typing import Any, Dict
+from typing import Dict
 
 import xmltodict
 import yaml
+
+import seed_check
+from netconf_to_yaml import OFH_COMPRESSION_METHODS
+from seed_cucp import overlay_cucp
+from seed_xml import (
+    _bind_addr,
+    _ensure_list,
+    _merge,
+    _overlay_endpoint,
+    _scalar_to_text,
+    _sd_to_hex,
+    _split_plmn,
+    _write,
+)
 
 _EXT_CONTAINER = "ocudu_nrcelldu_extensions"
 _BASE_CONTAINER = "ocudu_nrcelldu_base_extensions"
@@ -93,7 +107,7 @@ _IDENTITY_KEYS = {
 
 # Top-level YAML sections this module knows how to invert; anything else is reported and left alone.
 _HANDLED_SECTIONS = (
-    ("cells", "ru_ofh", "cell_cfg", "cu_cp", "cu_up", "log", "pcap", "metrics", "f1ap", "f1u")
+    ("cells", "ru_ofh", "cell_cfg", "cu_cp", "cu_up", "log", "pcap", "metrics", "f1ap", "f1u", "e2", "test_mode")
     + tuple(_FLAT_SECTIONS)
     + tuple(_IDENTITY_KEYS)
 )
@@ -116,21 +130,12 @@ _METRICS_FUNCTION_LEAVES = {
     "GNBCUUPFunction": {"cu_up_report_period", "enable_e1ap", "enable_pdcp"},
 }
 
-# cu_cp.amf keys that land on EP_NgC itself; the rest of the block mirrors its OCUDU extension.
-_AMF_ENDPOINT_KEYS = ("addrs", "bind_addrs", "supported_tracking_areas")
-
-# The GNBCUCPFunction nodes cu_cp.mobility is rendered from, kept whole when the YAML carries it.
-_MOBILITY_NODES = ("ocudu_gnbcucpfunction_mobility_extensions", "NRCellCU")
-
 # The rest of the top-level YAML sections, mapped to the scaffold node each one is rendered from on the
 # forward path (ConfigManager.write_full_config). Minimal pruning cannot trim these against the YAML
 # because there is no inverse for them, so it works at whole-node granularity instead: a section the YAML
 # carries keeps its node exactly as the scaffold has it, and a section the YAML never mentions is dropped
 # like any other redundant subtree. Either way the config still renders back to the YAML it came from.
-_UNINVERTED_SECTIONS = {
-    "test_mode": "ocudu_gnbdufunction_testmode_extensions",
-    "e2": "ocudu_e2_extensions",
-}
+_UNINVERTED_SECTIONS: Dict[str, str] = {}
 
 # Everything the OCUDU YANG augmentations add is named with this prefix, which is what lets minimal
 # pruning tell adapter payload apart from the 3GPP NRM structure it hangs off (see _prune).
@@ -172,95 +177,42 @@ _CHANNEL_CONTAINERS = {
 }
 
 
-def _scalar_to_text(value):
-    """Render a YAML scalar the way xmltodict expects it (all element text is a string)."""
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    return str(value)
+# The gNB's ru_ofh compr_method_* values -> the O-RAN ci-compression-method-def enum; inverse of
+# netconf_to_yaml.OFH_COMPRESSION_METHODS.
+_OFH_COMPRESSION_ENUMS = {value: enum for enum, value in OFH_COMPRESSION_METHODS.items()}
 
-
-def _sd_to_hex(sd):
-    """Inverse of netconf_to_yaml.parse_sd: 3GPP SD -> colon-separated hex octets (e.g. 'ff:ff:ff').
-
-    Takes the plain int the adapter renders as well as the quoted '0x...' form a hand-written YAML uses.
-    """
-    if isinstance(sd, str) and sd.strip().lower().startswith("0x"):
-        value = int(sd.strip(), 16)
-    else:
-        value = int(sd)
-    text = f"{value:06x}"
-    return ":".join(text[i : i + 2] for i in range(0, 6, 2))
-
-
-def _split_plmn(plmn):
-    """Split a PLMN string into (mcc, mnc). MCC is always 3 digits per 3GPP.
-
-    Returns None if the value is not an unambiguous string (a bare YAML int such as 00101 has already
-    been mangled to octal 65 by the loader, so we cannot recover the original digits -- keep the
-    scaffold's mcc/mnc in that case).
-    """
-    if not isinstance(plmn, str) or len(plmn) < 4:
-        return None
-    return plmn[:3], plmn[3:]
-
-
-def _write(parent, key, value, written):
-    """Assign parent[key] and record the write, so _prune can tell it apart from scaffold filler.
-
-    The overlay mutates the scaffold nodes in place and every node stays reachable for the whole build,
-    so the node object itself is a stable handle -- no need to thread XML paths through the overlay.
-    """
-    parent[key] = value
-    written.add((id(parent), key))
-
-
-def _merge(parent, key, yaml_val, written):
-    """Deep-merge a YAML value onto parent[key], mirroring the existing scaffold node's XML shape.
-
-    - dict -> recurse, preserving any scaffold-only leaves (and the @xmlns attr) already under the node
-    - list of dicts -> repeated complex elements (rebuilt from scratch)
-    - list of scalars -> a bracketed string leaf ('[a, b]') or a leaf-list (repeated elements),
-      matching whatever the scaffold already has; a bracketed string when the node is new
-    - scalar -> element text
-    """
-    existing = parent.get(key)
-
-    if isinstance(yaml_val, dict):
-        if not isinstance(existing, dict):
-            existing = {}
-            parent[key] = existing
-        for sub_key, sub_val in yaml_val.items():
-            _merge(existing, sub_key, sub_val, written)
-        return
-
-    if isinstance(yaml_val, list):
-        if yaml_val and all(isinstance(item, dict) for item in yaml_val):
-            rebuilt = []
-            for item in yaml_val:
-                node: Dict[str, Any] = {}
-                for sub_key, sub_val in item.items():
-                    _merge(node, sub_key, sub_val, written)
-                rebuilt.append(node)
-            _write(parent, key, rebuilt, written)
-        elif isinstance(existing, list):  # existing YANG leaf-list -> repeated elements
-            _write(parent, key, [_scalar_to_text(item) for item in yaml_val], written)
-        else:  # OFH port ids and the bracketed-string arrays are single leaves holding "[a, b]"
-            _write(parent, key, "[" + ", ".join(_scalar_to_text(item) for item in yaml_val) + "]", written)
-        return
-
-    _write(parent, key, _scalar_to_text(yaml_val), written)
+# What OCUDU uses for an identity key the YAML leaves out (seed_check.OCUDU_DEFAULTS cites the source).
+# The attributes are mandatory in the model, so a seed for such a YAML carries these instead of the
+# scaffold's values, which would change the config.
+_IDENTITY_DEFAULTS = {
+    "gnb_id": 411,
+    "gnb_id_bit_length": 22,
+    "gnb_du_id": 0,
+    "ran_node_name": "ocucp01",
+    "gnb_cu_up_id": 0,
+}
 
 
 def _overlay_ofh(ext, ofh_cell, written):
     """Overlay a ru_ofh cell onto the cell's OFH extension, inverting the compression transforms."""
     container = ext.setdefault(_OFH_CONTAINER, {})
     for key, value in ofh_cell.items():
-        if "compr_method" in key and value == "bfp":
-            value = "BLOCK_FLOATING_POINT"
+        if "compr_method" in key:
+            value = _OFH_COMPRESSION_ENUMS.get(value, value)
         elif "static_compr_hdr" in key:
             enabled = value is True or str(value).lower() == "true"
             value = "STATIC" if enabled else "DYNAMIC"
         _merge(container, key, value, written)
+
+
+def _with_cell_defaults(yaml_cell):
+    """The standard attributes render whether or not the YAML sets them, so a missing one gets the gNB's
+    default rather than the scaffold's value (sector_id is filled in by overlay_du)."""
+    defaults = {
+        key: seed_check.OCUDU_DEFAULTS[("cells", "*", key)]
+        for key in ("pci", "dl_arfcn", "channel_bandwidth_MHz", "tac", "plmn")
+    }
+    return dict(defaults, **yaml_cell)
 
 
 def _overlay_cell(cell_xml, yaml_cell, ofh_cell, written):
@@ -268,6 +220,7 @@ def _overlay_cell(cell_xml, yaml_cell, ofh_cell, written):
     attrs = cell_xml.setdefault("attributes", {})
     ext = attrs.setdefault(_EXT_CONTAINER, {})
 
+    yaml_cell = _with_cell_defaults(yaml_cell)
     for yaml_key, value in yaml_cell.items():
         if yaml_key in _STANDARD_ATTRS:
             _write(attrs, _STANDARD_ATTRS[yaml_key], _scalar_to_text(value), written)
@@ -323,12 +276,6 @@ def _overlay_rrm_policy(rrm_attrs, cell_cfg, written):
         _write(rrm_attrs, "rRMPolicyMaxRatio", _scalar_to_text(sched["max_prb_policy_ratio"]), written)
 
 
-def _ensure_list(value):
-    if value is None:
-        return []
-    return value if isinstance(value, list) else [value]
-
-
 def _inherit(defaults, cell):
     """A cell's config on top of the defaults: dicts merge key by key, anything else replaces."""
     if isinstance(defaults, dict) and isinstance(cell, dict):
@@ -337,6 +284,21 @@ def _inherit(defaults, cell):
             merged[key] = _inherit(merged[key], value) if key in merged else value
         return merged
     return cell
+
+
+def sector_ids(cells):
+    """Each cell's sector_id as the gNB fills in the missing ones: the next id not taken by an earlier cell
+    (apps/units/flexible_o_du/o_du_high/du_high/du_high_config_cli11_schema.cpp:3344 @690d1c25)."""
+    ids, next_id = [], 0
+    for cell in cells:
+        explicit = (cell or {}).get("sector_id")
+        if explicit is None:
+            ids.append(next_id)
+            next_id += 1
+        else:
+            ids.append(int(explicit))
+            next_id = max(next_id, int(explicit) + 1)
+    return ids
 
 
 def _cells_with_defaults(yaml_cfg):
@@ -350,19 +312,20 @@ def _cells_with_defaults(yaml_cfg):
 def overlay_du(yaml_cfg, gnbdu, written):
     """Overlay the DU portion of a srsRAN YAML config onto a scaffold GNBDUFunction element, in place."""
     yaml_cells = _cells_with_defaults(yaml_cfg)
-    ofh_cells = (yaml_cfg.get("ru_ofh") or {}).get("cells") or []
+    ofh_cells = seed_check.ru_ofh_cells(yaml_cfg.get("ru_ofh"))
     scaffold_cells = _ensure_list(gnbdu.get("NRCellDU"))
     if yaml_cells and not scaffold_cells:
         raise ValueError("scaffold GNBDUFunction has no NRCellDU to overlay onto")
 
     overlaid = []
-    for index, yaml_cell in enumerate(yaml_cells):
+    for index, (yaml_cell, sector_id) in enumerate(zip(yaml_cells, sector_ids(yaml_cells))):
         if index < len(scaffold_cells):
             cell_xml = scaffold_cells[index]
         else:  # more cells than the scaffold provides: clone the first as a template
             cell_xml = copy.deepcopy(scaffold_cells[0])
             cell_xml["id"] = f"nrcelldu{index + 1}"
-            _write(cell_xml.setdefault("attributes", {}), "cellLocalId", str(index), written)
+        # cellLocalId renders as sector_id: the gNB's own choice when the YAML has none
+        _write(cell_xml.setdefault("attributes", {}), "cellLocalId", str(sector_id), written)
         ofh_cell = ofh_cells[index] if index < len(ofh_cells) else None
         _overlay_cell(cell_xml, yaml_cell, ofh_cell, written)
         overlaid.append(cell_xml)
@@ -414,29 +377,6 @@ def _overlay_du_f1(yaml_cfg, gnbdu, written):
         for key in f1u:
             if key not in ("socket", "bind_port", "peer_port"):
                 logging.warning("Ignoring f1u.%s: the forward path renders socket and the GTP-U ports only", key)
-
-
-def _overlay_endpoint(function, ep_key, written, bind_addr=None, peer_addr=None):
-    """Overlay bind/peer addresses onto an EP_* element; returns its attributes, or None if absent."""
-    endpoint = function.get(ep_key)
-    if not isinstance(endpoint, dict):
-        logging.warning("Scaffold has no %s to overlay onto; keeping the scaffold's addresses", ep_key)
-        return None
-
-    attrs = endpoint.setdefault("attributes", {})
-    if bind_addr is not None:
-        _write(attrs.setdefault("localAddress", {}), "ipAddress", _scalar_to_text(bind_addr), written)
-    if peer_addr is not None:
-        _write(attrs, "remoteAddress", _scalar_to_text(peer_addr), written)
-    return attrs
-
-
-def _bind_addr(block, name):
-    """Return the bind address of an ngu/f1u socket list; an EP_* endpoint carries exactly one."""
-    sockets = block.get("socket") or []
-    if len(sockets) > 1:
-        logging.warning("cu_up.%s has %d sockets; only the first one maps onto the endpoint", name, len(sockets))
-    return sockets[0].get("bind_addr") if sockets else None
 
 
 # pylint: disable=too-many-locals,too-many-branches
@@ -504,96 +444,6 @@ def overlay_cuup(cu_up, gnbcuup, written):
             logging.warning("Ignoring unrecognised cu_up key %r", key)
 
 
-# pylint: disable=too-many-branches
-def overlay_cucp(cu_cp, gnbcucp, written):
-    """Overlay the cu_cp block of a srsRAN YAML config onto a scaffold GNBCUCPFunction element, in place."""
-    ext = gnbcucp.get("ocudu_gnbcucpfunction_extensions")
-    amf = cu_cp.get("amf") or {}
-    if amf:
-        ngc_attrs = _overlay_endpoint(gnbcucp, "EP_NgC", written, amf.get("bind_addrs"), amf.get("addrs"))
-        # Everything else flat under amf (port, bind_interface, no_core, SCTP tuning, timeouts) mirrors
-        # the OCUDU EP_NgC extension one-for-one.
-        knobs = {key: value for key, value in amf.items() if key not in _AMF_ENDPOINT_KEYS}
-        if knobs and ngc_attrs is not None:
-            if isinstance(ngc_attrs.get("ocudu_ep_ngc_extensions"), dict):
-                _merge(ngc_attrs, "ocudu_ep_ngc_extensions", knobs, written)
-            else:
-                logging.warning("Scaffold EP_NgC has no ocudu_ep_ngc_extensions; dropping %s", ", ".join(knobs))
-
-        areas = amf.get("supported_tracking_areas") or []
-        if len(areas) > 1:
-            # The NRM carries a single TAC per CU-CP (the OCUDU nRTAC extension), so extra areas have
-            # nowhere to go.
-            logging.warning("cu_cp.amf has %d supported_tracking_areas; only the first one maps on", len(areas))
-        if areas:
-            _overlay_tracking_area(areas[0], gnbcucp, ext, written)
-
-    for section, ep_key in (("e1ap", "EP_E1"), ("f1ap", "EP_F1C")):
-        block = cu_cp.get(section) or {}
-        if block:  # no remoteAddress: the CU-CP terminates E1 and F1-C as a server (bind only)
-            _overlay_endpoint(gnbcucp, ep_key, written, block.get("bind_addrs"))
-        for key in block:
-            if key != "bind_addrs":
-                logging.warning("Ignoring cu_cp.%s.%s: the forward path only renders bind_addrs", section, key)
-
-    if cu_cp.get("mobility"):
-        # Not inverted: mobility spreads over report_configs plus per-NRCellCU relations and their DNs.
-        # Keep the nodes it is rendered from exactly as the scaffold has them.
-        logging.warning("No overlay for cu_cp.mobility; left as the scaffold has it")
-        _keep_uninverted(gnbcucp, _MOBILITY_NODES, written)
-
-    for key in cu_cp:
-        if key not in ("amf", "e1ap", "f1ap", "mobility"):
-            logging.warning("Ignoring unrecognised cu_cp key %r", key)
-
-
-def _overlay_tracking_area(area, gnbcucp, ext, written):
-    """Overlay one cu_cp.amf.supported_tracking_areas entry: tac -> nRTAC, plmn + slices -> RRMPolicyRatio."""
-    if "tac" in area:
-        if isinstance(ext, dict):
-            _write(ext, "nRTAC", _scalar_to_text(area["tac"]), written)
-        else:
-            logging.warning("Scaffold GNBCUCPFunction has no extension container; dropping the tracking area tac")
-
-    plmns = area.get("plmn_list") or []
-    if len(plmns) > 1:
-        logging.warning("A tracking area carries %d plmn_list entries; only the first one maps on", len(plmns))
-    if not plmns:
-        return
-
-    split = _split_plmn(plmns[0].get("plmn"))
-    if split is None:
-        logging.warning(
-            "cu_cp.amf plmn %r is not an unambiguous string; keeping the scaffold's mcc/mnc. "
-            'Quote the value (e.g. plmn: "00101") to override it.',
-            plmns[0].get("plmn"),
-        )
-    elif isinstance(gnbcucp.get("attributes", {}).get("pLMNId"), dict):
-        _write(gnbcucp["attributes"]["pLMNId"], "mcc", split[0], written)
-        _write(gnbcucp["attributes"]["pLMNId"], "mnc", split[1], written)
-
-    # tai_slice_support_list -> one rRMPolicyMemberList entry per slice, which is where the forward path
-    # reads sst/sd back from. The members are keyed by mcc/mnc/sd/sst, so each one carries the PLMN too.
-    slices = plmns[0].get("tai_slice_support_list") or []
-    rrm = gnbcucp.get("RRMPolicyRatio")
-    if not slices or not isinstance(rrm, dict):
-        return
-    rrm_attrs = rrm.setdefault("attributes", {})
-    template = _ensure_list(rrm_attrs.get("rRMPolicyMemberList"))
-    members = []
-    for entry in slices:
-        member = copy.deepcopy(template[0]) if template else {}
-        if split is not None:
-            _write(member, "mcc", split[0], written)
-            _write(member, "mnc", split[1], written)
-        if "sst" in entry:
-            _write(member, "sst", _scalar_to_text(entry["sst"]), written)
-        if "sd" in entry:
-            _write(member, "sd", _sd_to_hex(entry["sd"]), written)
-        members.append(member)
-    _write(rrm_attrs, "rRMPolicyMemberList", members, written)
-
-
 def _function_extensions(managed_element):
     """Yield each present function's OCUDU extension container, in forward-path (DU, CU-CP, CU-UP) order."""
     for func_key, ext_key in _FUNCTION_EXTENSIONS:
@@ -612,16 +462,16 @@ def _overlay_identity(managed_element, yaml_cfg, functions, written):
     alive that the YAML never touched.
     """
     for key, (function, attribute) in _IDENTITY_KEYS.items():
-        if key not in yaml_cfg:
-            continue
         targets = functions if function is None else [function] if function in functions else []
         if not targets:
-            logging.warning("Ignoring %s: the YAML configures no %s", key, function)
+            if key in yaml_cfg:
+                logging.warning("Ignoring %s: the YAML configures no %s", key, function)
             continue
+        value = yaml_cfg.get(key, _IDENTITY_DEFAULTS[key])
         for name in targets:
             node = managed_element.get(name)
             if isinstance(node, dict):
-                _write(node.setdefault("attributes", {}), attribute, _scalar_to_text(yaml_cfg[key]), written)
+                _write(node.setdefault("attributes", {}), attribute, _scalar_to_text(value), written)
 
 
 def _overlay_log(managed_element, log_cfg, written):
@@ -719,6 +569,63 @@ def _overlay_metrics(managed_element, metrics_cfg, written):
                 unrouted.append(key)
     if unrouted:
         logging.warning("Scaffold declares no ocudu_metrics_extensions that takes %s; dropping", ", ".join(unrouted))
+
+
+# e2 leaves that belong to one function each; the rest is the RIC connection (e2-extensions.yang).
+_E2_ENABLE = {
+    "enable_du_e2": "GNBDUFunction",
+    "enable_cu_cp_e2": "GNBCUCPFunction",
+    "enable_cu_up_e2": "GNBCUUPFunction",
+}
+
+
+def _overlay_e2(managed_element, e2_cfg, functions, written):
+    """Overlay the e2 block: each enable_*_e2 onto its function's ocudu_e2_extensions, the RIC connection
+    leaves onto the CU-CP's, or onto the DU's and CU-UP's when the seed has no CU-CP (the YANG 'when' that
+    keeps a single copy). Inverse of the plain merge build_template_context does."""
+    connection = {key: value for key, value in e2_cfg.items() if key not in _E2_ENABLE}
+    connection_targets = ["GNBCUCPFunction"] if "GNBCUCPFunction" in functions else ["GNBDUFunction", "GNBCUUPFunction"]
+    for func_key, ext_key in _FUNCTION_EXTENSIONS:
+        if func_key not in functions:
+            continue
+        ext = managed_element.get(func_key, {}).get(ext_key)
+        if not isinstance(ext, dict):
+            logging.warning("Scaffold %s has no extension container; dropping its e2 leaves", func_key)
+            continue
+        block = {key: value for key, value in e2_cfg.items() if _E2_ENABLE.get(key) == func_key}
+        if func_key in connection_targets:
+            block.update(connection)
+        if block:
+            _merge(ext, "ocudu_e2_extensions", block, written)
+
+
+def _overlay_test_mode(managed_element, test_mode, written):
+    """Overlay the DU's test_mode.test_ue onto ocudu_gnbdufunction_testmode_extensions, switched on."""
+    ext = (managed_element.get("GNBDUFunction") or {}).get("ocudu_gnbdufunction_extensions")
+    if not isinstance(ext, dict):
+        logging.warning("Scaffold has no GNBDUFunction extension container; dropping test_mode")
+        return
+    test_ue = dict(test_mode.get("test_ue") or {})
+    test_ue["enabled"] = True
+    _merge(ext, "ocudu_gnbdufunction_testmode_extensions", test_ue, written)
+    for key in test_mode:
+        if key != "test_ue":
+            logging.warning("Ignoring test_mode.%s: the model carries test_mode.test_ue only", key)
+
+
+def _overlay_common_sections(managed_element, yaml_cfg, written):
+    """Overlay the test_mode, log, pcap and metrics blocks; returns the ones the YAML carries."""
+    overlaid = []
+    for section, overlay_section in (
+        ("test_mode", _overlay_test_mode),
+        ("log", _overlay_log),
+        ("pcap", _overlay_pcap),
+        ("metrics", _overlay_metrics),
+    ):
+        if yaml_cfg.get(section):
+            overlay_section(managed_element, yaml_cfg[section], written)
+            overlaid.append(section)
+    return overlaid
 
 
 def _overlay_flat_sections(managed_element, yaml_cfg, written):
@@ -846,7 +753,11 @@ def overlay(yaml_cfg, scaffold, minimal=True):
         gnbcucp = managed_element.get("GNBCUCPFunction")
         if not isinstance(gnbcucp, dict):
             raise ValueError("YAML carries a cu_cp config but the scaffold has no ManagedElement/GNBCUCPFunction")
-        overlay_cucp(cu_cp, gnbcucp, written)
+        gnb_id = (
+            int(yaml_cfg.get("gnb_id", _IDENTITY_DEFAULTS["gnb_id"])),
+            int(yaml_cfg.get("gnb_id_bit_length", _IDENTITY_DEFAULTS["gnb_id_bit_length"])),
+        )
+        overlay_cucp(cu_cp, gnbcucp, written, gnb_id, managed_element.get("id", ""))
         overlaid.append("GNBCUCPFunction")
     if cu_up:
         gnbcuup = managed_element.get("GNBCUUPFunction")
@@ -854,13 +765,16 @@ def overlay(yaml_cfg, scaffold, minimal=True):
             raise ValueError("YAML carries a cu_up config but the scaffold has no ManagedElement/GNBCUUPFunction")
         overlay_cuup(cu_up, gnbcuup, written)
         overlaid.append("GNBCUUPFunction")
-    _overlay_identity(managed_element, yaml_cfg, [name for name in overlaid if name.startswith("GNB")], written)
-    overlaid.extend(key for key in _IDENTITY_KEYS if key in yaml_cfg)
-    for section, overlay_section in (("log", _overlay_log), ("pcap", _overlay_pcap), ("metrics", _overlay_metrics)):
-        if yaml_cfg.get(section):
-            overlay_section(managed_element, yaml_cfg[section], written)
-            overlaid.append(section)
+    if yaml_cfg.get("e2"):
+        _overlay_e2(managed_element, yaml_cfg["e2"], overlaid, written)
+        overlaid.append("e2")
+    overlaid.extend(_overlay_common_sections(managed_element, yaml_cfg, written))
     overlaid.extend(_overlay_flat_sections(managed_element, yaml_cfg, written))
+    # Last: every function the seed keeps carries the identity, the YAML's or the gNB's default, since the
+    # forward path reads gNBId off whichever function it finds first.
+    kept = [key for key, _ in _FUNCTION_EXTENSIONS if _holds_write(managed_element.get(key) or {}, written)]
+    _overlay_identity(managed_element, yaml_cfg, kept, written)
+    overlaid.extend(key for key in _IDENTITY_KEYS if key in yaml_cfg)
 
     if not overlaid:
         raise ValueError(f"YAML carries none of the overlayable sections ({', '.join(_HANDLED_SECTIONS)})")
@@ -904,6 +818,35 @@ def build_netconf(yaml_cfg, scaffold_xml, edit_config=False, minimal=True):
     return _LICENSE_HEADER + body + "\n"
 
 
+# The functions a scaffold carries -> the split (render_config profile) it is the seed of.
+_PROFILES = {
+    ("GNBCUCPFunction", "GNBCUUPFunction", "GNBDUFunction"): "gnb",
+    ("GNBCUCPFunction", "GNBCUUPFunction"): "cu",
+    ("GNBCUCPFunction",): "cucp",
+    ("GNBCUUPFunction",): "cuup",
+    ("GNBDUFunction",): "du",
+}
+
+
+def scaffold_profile(scaffold_xml):
+    """The split a scaffold is the seed of, from the functions under its ManagedElement."""
+    managed_element = xmltodict.parse(scaffold_xml).get("ManagedElement") or {}
+    functions = tuple(sorted(key for key, _ in _FUNCTION_EXTENSIONS if key in managed_element))
+    if functions not in _PROFILES:
+        raise ValueError(f"cannot tell the split of a scaffold with {', '.join(functions) or 'no functions'}")
+    return _PROFILES[functions]
+
+
+def check_seed(yaml_text, xml, profile):
+    """Render the seed back with the adapter's templates and compare it with the YAML it came from."""
+    # Imported here: the forward path pulls in the adapter's runtime dependencies (jinja2, ncclient).
+    from config_manager import render_yaml  # pylint: disable=import-outside-toplevel
+    from render_config import _TEMPLATES, load_raw_config  # pylint: disable=import-outside-toplevel
+
+    rendered = render_yaml(load_raw_config(xml), profile, f"{profile}.yaml", str(_TEMPLATES))
+    return seed_check.check(yaml_text, rendered)
+
+
 def main(argv=None):
     """CLI entry point: overlay a YAML config onto a seed XML and write the result out."""
     parser = argparse.ArgumentParser(description="Render a srsRAN gNB/CU/DU YAML config into a NETCONF XML config.")
@@ -926,21 +869,56 @@ def main(argv=None):
         action="store_true",
         help="Emit the whole overlaid scaffold instead of pruning it back to the leaves the YAML determines",
     )
+    parser.add_argument(
+        "--residual",
+        help="Write the keys the seed cannot carry to this file: a partial config of the same shape, to merge "
+        "into the config the adapter renders (maps by key, lists by index). Checks the seed like --strict, "
+        "but only reports what the round trip gets wrong",
+    )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Fail when rendering the seed back changes a value, drops a list entry or adds a key that is not "
+        "OCUDU's own default (the seed would run another config than the YAML describes)",
+    )
+    parser.add_argument(
+        "-p", "--profile", choices=sorted(set(_PROFILES.values())), help="The split (default: from the scaffold)"
+    )
     parser.add_argument("-v", "--verbose", action="store_true", help="Log overlay warnings")
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.WARNING, format="%(levelname)s: %(message)s")
 
     with open(args.input, encoding="utf-8") as handle:
-        yaml_cfg = yaml.safe_load(handle)
+        yaml_text = handle.read()
+    yaml_cfg = yaml.safe_load(yaml_text)
     with open(args.scaffold, encoding="utf-8") as handle:
         scaffold_xml = handle.read()
 
     try:
+        profile = args.profile or scaffold_profile(scaffold_xml)
         xml = build_netconf(yaml_cfg, scaffold_xml, edit_config=args.edit_config, minimal=not args.full)
     except ValueError as e:  # scaffold/YAML mismatch: a user error, not a crash
         logging.error("%s", e)
         return 1
+
+    if args.strict or args.residual:
+        report = check_seed(yaml_text, xml, profile)
+        for error in report.errors:
+            logging.error("%s", error)
+        for path in report.residual_keys:
+            logging.info("Residual: %s", seed_check.show(path))
+        logging.info(
+            "%d keys in the seed, %d residual, %d wrong",
+            len(report.mapped),
+            len(report.residual_keys),
+            len(report.errors),
+        )
+        if args.residual:
+            with open(args.residual, mode="w", encoding="utf-8") as handle:
+                yaml.safe_dump(report.residual, handle, sort_keys=False)
+        if args.strict and report.errors:
+            return 1
 
     if args.output:
         with open(args.output, mode="w", encoding="utf-8") as handle:
