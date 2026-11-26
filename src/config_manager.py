@@ -317,10 +317,11 @@ class ConfigManager:
     def _request_restart(self):
         """Have the gNB restart to load the new config file.
 
-        The restart stays pending (restart_req, /config-healthy NOK) until the WS sender has handed the quit command
-        to the gNB. Without a WS session the next session sends it as its first command, because a gNB that is still
-        starting may have read the file before it changed."""
-        self.state.restart_req = True
+        The restart stays pending (restart_req, /config-healthy NOK) until the gNB closes the WS session after
+        quit, which it does when it exits. Without a WS session the next session sends quit as its first command,
+        because a gNB that is still starting may have read the file before it changed. A gNB that takes quit but
+        hangs keeps the restart pending, so a liveness probe on /config-healthy restarts it."""
+        self.state.request_restart()
         if self.state.session_state.get("ws_connected"):
             logging.info("Full restart needed, sending quit cmd")
             self._ws.send_quit_command()

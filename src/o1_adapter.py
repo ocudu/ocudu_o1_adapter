@@ -91,7 +91,7 @@ def configure_app(state: AppState, auto_heal=False, ru_supervised=False, ru_prov
         # Config health check
         if state.restart_req:
             if auto_heal:
-                state.restart_req = False
+                state.clear_restart()
             return (
                 jsonify({"success": "NOK"}),
                 400,
@@ -106,7 +106,7 @@ def configure_app(state: AppState, auto_heal=False, ru_supervised=False, ru_prov
 
     @app.route("/restarted", methods=["POST"])
     def reset_state():
-        state.restart_req = False
+        state.clear_restart()
         return jsonify({"success": "OK"})
 
     if ru_supervised:
@@ -232,14 +232,13 @@ async def netconf_main(state: AppState, args, alarm_mgr, ru_forwarder=None, ves_
 
 async def _run_ws_session(ws, state: AppState, pm_metrics: PmMetrics):
     """Drive one WS connection's sender/receiver/keepalive tasks until one of them exits."""
-    # clear pending messages
     logging.debug(f"Clearing {state.ws_send_queue.qsize()} pending WS messages")
     while not state.ws_send_queue.empty():
         state.ws_send_queue.get_nowait()
         state.ws_send_queue.task_done()
     fail_ws_replies(state.ws_replies)
 
-    state.ws_send_queue.put_nowait(session_start_command(state.restart_req))
+    state.ws_send_queue.put_nowait(session_start_command(state))
 
     # Sender task: push messages from queue to WS
     async def sender():
@@ -250,8 +249,8 @@ async def _run_ws_session(ws, state: AppState, pm_metrics: PmMetrics):
             except websockets.exceptions.ConnectionClosed:
                 break
             logging.debug(f"TXed WS: {msg}")
-            if msg == QUIT_COMMAND:  # the gNB restarts and reads the current config file
-                state.restart_req = False
+            if msg == QUIT_COMMAND:  # done once a restarted gNB opens a new session (ws_session_started)
+                state.quit_sent()
 
     # Receiver task: print WS incoming messages
     async def receiver():

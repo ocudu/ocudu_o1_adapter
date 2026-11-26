@@ -40,5 +40,29 @@ class AppState:  # pylint: disable=too-many-instance-attributes
     # the O-RU information read on the current connect cycle (ru_config.parse_ru_info); empty before the first
     ru_info: Dict[str, Any] = field(default_factory=dict)
 
-    restart_req = False
+    restart_req = False  # a config change the gNB has not restarted for yet (/config-healthy NOK)
     ws_connects = 0  # WS sessions opened so far; a new one may face a restarted gNB
+    restart_requests = 0  # restarts asked for so far
+    quit_for = None  # restart_requests when quit last went out, until the next WS session starts
+
+    def request_restart(self):
+        """A config change needs a gNB restart."""
+        self.restart_req = True
+        self.restart_requests += 1
+
+    def quit_sent(self):
+        """quit went out; the restart has happened once the gNB opens a new WS session."""
+        self.quit_for = self.restart_requests
+
+    def ws_session_started(self):
+        """A new WS session: after a quit only a restarted gNB, which has read the config file, accepts one (a gNB
+        whose remote control hangs fails the handshake), so the restart is done unless another change came after
+        the quit went out."""
+        if self.quit_for is not None and self.quit_for == self.restart_requests:
+            self.restart_req = False
+        self.quit_for = None
+
+    def clear_restart(self):
+        """The restart is known to be done (POST /restarted, --autoheal)."""
+        self.restart_req = False
+        self.quit_for = None

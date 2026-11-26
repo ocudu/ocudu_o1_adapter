@@ -41,10 +41,15 @@ It should report the config to be healthy.
 
 A config change that OCUDU cannot apply at runtime makes the adapter write the new config file and then send
 OCUDU the `quit` command over the remote-control WebSocket, so OCUDU exits and its supervisor (e.g. the kubelet)
-starts it again with the new file. Until `quit` has been sent, the change is pending and `/config-healthy` reports
-`Error code 400` config unhealthy. Without a WebSocket session (OCUDU not running yet, or its remote control not
-answering) `quit` is sent as the first command of the next session, so a liveness probe on `/config-healthy` restarts
-an OCUDU whose remote control stays unreachable. Give such a probe more time than OCUDU needs to start.
+starts it again with the new file. Until OCUDU has closed the WebSocket after `quit` (it does when it exits), the
+change is pending and `/config-healthy` reports `Error code 400` config unhealthy. Without a WebSocket session (OCUDU
+not running yet, or its remote control not answering) `quit` is sent as the first command of the next session. So a
+liveness probe on `/config-healthy` restarts an OCUDU whose remote control stays unreachable or that does not exit on
+`quit`. Give such a probe more time than OCUDU needs to start.
+
+SIB2, SIB3 and SIB4 changes and mobility changes (report configurations, cells, neighbour relations) are applied to
+the running OCUDU with the `sib_update` and `mobility_*` remote commands instead, without a restart; a change these
+commands cannot make, or one OCUDU refuses or does not answer, falls back to the restart.
 
 To reset the health status by hand send the following command to the server:
 

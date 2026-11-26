@@ -32,10 +32,11 @@ def resolve_ws_reply(replies: Dict[str, Deque[asyncio.Future]], msg: str):
             future.set_result(data)
 
 
-def session_start_command(restart_pending: bool) -> str:
+def session_start_command(state) -> str:
     """The first command of a new WS session: quit for a config change the gNB has not restarted for yet (it may
     have read the config file before the change), else the metrics subscription."""
-    if restart_pending:
+    state.ws_session_started()
+    if state.restart_req:
         logging.info("Restart pending, sending quit cmd")
         return QUIT_COMMAND
     return json.dumps({"cmd": "metrics_subscribe"})
