@@ -3,10 +3,12 @@
   SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
   SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 -#}
+{% if cucp_config %}
 cu_cp:
 {% for key, value in cucp_config.items() if value is string or value is number %}
   {{ key }}: {{ value }}
 {% endfor %}
+{% if cucp_config.amf is defined %}
   amf:
     {% for key, value in cucp_config.amf.items() -%}
     {% if value is number or value is string -%}
@@ -38,6 +40,7 @@ cu_cp:
     {% endfor %}
     {% endif -%}
     {% endfor %}
+{% endif %}
 {% if cucp_config.rrc is defined %}
   rrc:{% for key, value in cucp_config.rrc.items() %}
     {{ key }}: {{ value }}{% endfor %}
@@ -71,4 +74,5 @@ cu_cp:
       {{ k }}: {{ v }}
       {% endfor %}
     {% endfor %}
+{% endif %}
 {% endif %}

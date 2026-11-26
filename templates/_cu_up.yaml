@@ -3,7 +3,13 @@
   SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
   SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 -#}
+{% if cuup_config %}
 cu_up:
+{% if cuup_config.plmn_list is defined %}
+  plmn_list:
+{% for plmn in cuup_config.plmn_list %}    - "{{ plmn }}"
+{% endfor %}
+{% endif %}
 {% if cuup_config.ngu is defined %}
   ngu:
     socket:
@@ -22,4 +28,5 @@ cu_up:
   test_mode:
 {% for key, value in cuup_config.test_mode.items() %}    {{ key }}: {{ value }}
 {% endfor %}
+{% endif %}
 {% endif %}

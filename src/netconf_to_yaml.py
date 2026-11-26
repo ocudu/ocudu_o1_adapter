@@ -25,6 +25,17 @@ from xml_utils import ensure_list
 # pylint: disable=too-many-branches,too-many-locals,too-many-statements
 
 
+# O-RAN ci-compression-method-def enum (o-ran-compression-factors.yang) -> the gNB's ru_ofh compr_method_* value
+# (apps/units/flexible_o_du/split_7_2/helpers/ru_ofh_config_cli11_schema.cpp:166 @690d1c25). The gNB's
+# "bfp selective", "modulation" and "modulation selective" have no enum.
+OFH_COMPRESSION_METHODS = {
+    "NO_COMPRESSION": "none",
+    "BLOCK_FLOATING_POINT": "bfp",
+    "BLOCK_SCALING": "block scaling",
+    "U_LAW": "mu law",
+}
+
+
 def parse_sd(sd):
     """Parse a YANG-encoded 3GPP slice differentiator into an integer."""
     # 3GPP SD is 3 octets; YANG model encodes it as colon-separated hex bytes
@@ -271,7 +282,7 @@ def extract_cells_config(raw_config):
             new_ofh_cell = {}
             for key, value in nc_cell_extension["ocudu_nrcelldu_ofh_extensions"].items():
                 if "compr_method" in key:
-                    value = "bfp" if "BLOCK_FLOATING_POINT" in value else value
+                    value = OFH_COMPRESSION_METHODS.get(value, value)
                 if "static_compr_hdr" in key:
                     value = "true" if "STATIC" in value else "false"
                 new_ofh_cell[key] = value
@@ -718,21 +729,21 @@ def extract_cucp_config(raw_config, du_cells=None):
             }
         ]
 
-        # Build AMF config subtree
-        ngc_attrs = nc_cucp_config["EP_NgC"]["attributes"]
-        cucp_config = {
-            "amf": {
+        # Build AMF config subtree. Without an EP_NgC the gNB keeps its own AMF defaults.
+        ngc = nc_cucp_config.get("EP_NgC")
+        if isinstance(ngc, dict):
+            ngc_attrs = ngc["attributes"]
+            cucp_config["amf"] = {
                 "addrs": ngc_attrs["remoteAddress"],
                 "bind_addrs": ngc_attrs["localAddress"]["ipAddress"],
                 "supported_tracking_areas": supported_tracking_areas,
             }
-        }
-        # The OCUDU EP_NgC extension mirrors the remaining flat cu_cp.amf.* knobs (port,
-        # bind_interface, SCTP tuning, no_core, timeouts)
-        ngc_ext = ngc_attrs.get("ocudu_ep_ngc_extensions") or {}
-        for field, value in ngc_ext.items():
-            if not field.startswith("@"):  # skip xmltodict namespace attrs (@xmlns)
-                cucp_config["amf"][field] = value
+            # The OCUDU EP_NgC extension mirrors the remaining flat cu_cp.amf.* knobs (port,
+            # bind_interface, SCTP tuning, no_core, timeouts)
+            ngc_ext = ngc_attrs.get("ocudu_ep_ngc_extensions") or {}
+            for field, value in ngc_ext.items():
+                if not field.startswith("@"):  # skip xmltodict namespace attrs (@xmlns)
+                    cucp_config["amf"][field] = value
 
         # Top-level cu_cp scalars. Every scalar leaf of the GNBCUCPFunction extension maps onto a
         # cu_cp key of the same name, so they are forwarded by shape rather than by name: the
