@@ -178,16 +178,22 @@ _LIVE_REPORT_KEYS = (
 )  # fmt: skip
 
 
-def _entries_by(raw, key, allowed=None) -> Dict[int, Dict[str, Any]]:
+def _entries_by(raw, key) -> Dict[int, Dict[str, Any]]:
     out = {}
     for entry in raw or []:
         if not isinstance(entry, dict) or not isinstance(entry.get(key), int):
             raise LiveUpdateError(f"{key} entry {entry!r} has no integer {key}")
-        extra = [k for k in entry if allowed is not None and k not in allowed]
-        if extra:
-            raise LiveUpdateError(f"{key} {entry[key]}: {', '.join(extra)} cannot be changed live")
         out[entry[key]] = entry
     return out
+
+
+def _sendable(entry, key, allowed):
+    """An entry about to be sent, refused when it holds a key its command cannot carry (an unchanged entry with
+    such a key, a D1 report config say, does not stop the others from going out)."""
+    extra = [k for k in entry if k not in allowed]
+    if extra:
+        raise LiveUpdateError(f"{key} {entry[key]}: {', '.join(extra)} cannot be changed live")
+    return entry
 
 
 def _cell_params(cell):
@@ -209,15 +215,16 @@ def mobility_commands(old: Dict[str, Any], new: Dict[str, Any]) -> List[Dict[str
     gnb_id_bit_length is a cell of this CU-CP, which its DU declares over F1: only its relations and periodic
     report are sent."""
     old_mob, new_mob = _mobility(old), _mobility(new)
-    old_reports = _entries_by(old_mob.get("report_configs"), "report_cfg_id", _LIVE_REPORT_KEYS)
-    new_reports = _entries_by(new_mob.get("report_configs"), "report_cfg_id", _LIVE_REPORT_KEYS)
-    old_cells = _entries_by(old_mob.get("cells"), "nr_cell_id", _LIVE_CELL_KEYS)
-    new_cells = _entries_by(new_mob.get("cells"), "nr_cell_id", _LIVE_CELL_KEYS)
+    old_reports = _entries_by(old_mob.get("report_configs"), "report_cfg_id")
+    new_reports = _entries_by(new_mob.get("report_configs"), "report_cfg_id")
+    old_cells = _entries_by(old_mob.get("cells"), "nr_cell_id")
+    new_cells = _entries_by(new_mob.get("cells"), "nr_cell_id")
 
     out: Dict[str, List[Dict[str, Any]]] = {name: [] for name in _COMMAND_ORDER}
     for i in sorted(new_reports):
         if old_reports.get(i) != new_reports[i]:
-            out["mobility_report_config_set"].append(dict(new_reports[i], cmd="mobility_report_config_set"))
+            report = _sendable(new_reports[i], "report_cfg_id", _LIVE_REPORT_KEYS)
+            out["mobility_report_config_set"].append(dict(report, cmd="mobility_report_config_set"))
     for i in sorted(old_reports):
         if i not in new_reports:
             out["mobility_report_config_remove"].append({"cmd": "mobility_report_config_remove", "report_cfg_id": i})
@@ -244,6 +251,7 @@ def _cell_commands(nci, old_cell, new_cell, out):
     if old_cell is not None and new_cell is not None and old_external != new_external:
         raise LiveUpdateError(f"cell {nci} changes between another gNB's and this CU-CP's")
     if new_external and _cell_params(old_cell) != _cell_params(new_cell):
+        _sendable(new_cell, "nr_cell_id", _LIVE_CELL_KEYS)
         out["mobility_cell_set"].append(dict(_cell_params(new_cell), cmd="mobility_cell_set"))
     if new_cell is None and old_external:
         out["mobility_cell_remove"].append({"cmd": "mobility_cell_remove", "nci": nci})
