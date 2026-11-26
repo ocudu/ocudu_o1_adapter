@@ -115,7 +115,15 @@ _HANDLED_SECTIONS = (
 # Every function declares ocudu_metrics_extensions, but each with its own periodicity and layer leaves
 # (metrics-extensions.yang), so the metrics block is routed leaf by leaf. Leaf names are unique across
 # the periodicity and layers containers, so a flat set per function is enough.
-_METRICS_COMMON_LEAVES = {"enable_json", "enable_log", "enable_app_usage"}
+_METRICS_COMMON_LEAVES = {
+    "enable_json",
+    "enable_log",
+    "enable_verbose",
+    "enable_app_usage",
+    "enable_executor",
+    "executors_report_period",
+    "app_usage_report_period",
+}
 _METRICS_FUNCTION_LEAVES = {
     "GNBDUFunction": {
         "autostart_stdout_metrics",
@@ -127,7 +135,7 @@ _METRICS_FUNCTION_LEAVES = {
         "enable_rlc",
     },
     "GNBCUCPFunction": {"cu_cp_report_period", "enable_pdcp", "enable_rrc", "enable_ngap"},
-    "GNBCUUPFunction": {"cu_up_report_period", "enable_e1ap", "enable_pdcp"},
+    "GNBCUUPFunction": {"cu_up_report_period", "enable_e1ap", "enable_pdcp", "enable_nrup_cu", "skip_cu_up_executor"},
 }
 
 # The rest of the top-level YAML sections, mapped to the scaffold node each one is rendered from on the
@@ -205,6 +213,16 @@ def _overlay_ofh(ext, ofh_cell, written):
         _merge(container, key, value, written)
 
 
+def _with_list_ids(value):
+    """Number the entries of every list of maps from 1, in YAML order: the sib lists are keyed by an 'id'
+    that only orders them (nrcelldu-sib-extensions.yang), which the forward path drops again."""
+    if isinstance(value, dict):
+        return {key: _with_list_ids(val) for key, val in value.items()}
+    if isinstance(value, list) and value and all(isinstance(item, dict) for item in value):
+        return [dict({"id": index}, **_with_list_ids(item)) for index, item in enumerate(value, start=1)]
+    return value
+
+
 def _with_cell_defaults(yaml_cell):
     """The standard attributes render whether or not the YAML sets them, so a missing one gets the gNB's
     default rather than the scaffold's value (sector_id is filled in by overlay_du)."""
@@ -237,6 +255,8 @@ def _overlay_cell(cell_xml, yaml_cell, ofh_cell, written):
             elif isinstance(attrs.get("pLMNInfoList"), dict):
                 _write(attrs["pLMNInfoList"], "mcc", split[0], written)
                 _write(attrs["pLMNInfoList"], "mnc", split[1], written)
+        elif yaml_key == "sib":
+            _merge(ext, _CHANNEL_CONTAINERS[yaml_key], _with_list_ids(value), written)
         elif yaml_key in _CHANNEL_CONTAINERS:
             _merge(ext, _CHANNEL_CONTAINERS[yaml_key], value, written)
         elif not isinstance(value, (dict, list)):  # leftover scalar -> base extension
@@ -380,7 +400,7 @@ def _overlay_du_f1(yaml_cfg, gnbdu, written):
 
 
 # pylint: disable=too-many-locals,too-many-branches
-def overlay_cuup(cu_up, gnbcuup, written):
+def overlay_cuup(cu_up, gnbcuup, written, ngu_default_bind="127.0.0.1"):
     """Overlay the cu_up block of a srsRAN YAML config onto a scaffold GNBCUUPFunction element, in place."""
     plmn_list = cu_up.get("plmn_list") or []
     if plmn_list:
@@ -417,7 +437,11 @@ def overlay_cuup(cu_up, gnbcuup, written):
 
     ngu = cu_up.get("ngu") or {}
     if ngu:  # no remoteAddress: the N3/NG-U peer (UPF) is signalled by the core
-        _overlay_endpoint(gnbcuup, "EP_NgU", written, _bind_addr(ngu, "ngu"))
+        bind = _bind_addr(ngu, "ngu") if ngu.get("socket") else ngu_default_bind
+        attrs = _overlay_endpoint(gnbcuup, "EP_NgU", written, bind)
+        if "no_core" in ngu and attrs is not None:
+            attrs.setdefault("ocudu_ep_ngu_extensions", {"@xmlns": "urn:ocudu-gnbcuupfunction-extension:1.0"})
+            _merge(attrs, "ocudu_ep_ngu_extensions", {"no_core": ngu["no_core"]}, written)
 
     f1u = cu_up.get("f1u") or {}
     if f1u:  # no remoteAddress either: the F1-U peer is learned via F1AP signaling
@@ -763,17 +787,18 @@ def overlay(yaml_cfg, scaffold, minimal=True):
         gnbcuup = managed_element.get("GNBCUUPFunction")
         if not isinstance(gnbcuup, dict):
             raise ValueError("YAML carries a cu_up config but the scaffold has no ManagedElement/GNBCUUPFunction")
-        overlay_cuup(cu_up, gnbcuup, written)
+        overlay_cuup(cu_up, gnbcuup, written, seed_check.default_ngu_bind(yaml_cfg))
         overlaid.append("GNBCUUPFunction")
-    if yaml_cfg.get("e2"):
-        _overlay_e2(managed_element, yaml_cfg["e2"], overlaid, written)
-        overlaid.append("e2")
     overlaid.extend(_overlay_common_sections(managed_element, yaml_cfg, written))
     overlaid.extend(_overlay_flat_sections(managed_element, yaml_cfg, written))
     # Last: every function the seed keeps carries the identity, the YAML's or the gNB's default, since the
     # forward path reads gNBId off whichever function it finds first.
     kept = [key for key, _ in _FUNCTION_EXTENSIONS if _holds_write(managed_element.get(key) or {}, written)]
     _overlay_identity(managed_element, yaml_cfg, kept, written)
+    # After the identity too: where the RIC connection leaves go depends on whether the seed keeps a CU-CP.
+    if yaml_cfg.get("e2"):
+        _overlay_e2(managed_element, yaml_cfg["e2"], kept, written)
+        overlaid.append("e2")
     overlaid.extend(key for key in _IDENTITY_KEYS if key in yaml_cfg)
 
     if not overlaid:

@@ -147,7 +147,18 @@ def show(path: Path) -> str:
     return out
 
 
+def default_ngu_bind(cfg) -> str:
+    """The NG-U bind address the gNB uses when cu_up.ngu lists no socket: the first AMF bind address of the
+    gNB or CU (apps/gnb/gnb.cpp:192, apps/cu/cu.cpp:176), the socket default 127.0.0.1 in a CU-UP alone
+    (apps/cu_up/cu_up.cpp:162, cu_up_unit_config.h:43 @690d1c25)."""
+    amf = ((cfg or {}).get("cu_cp") or {}).get("amf") or {}
+    binds = amf.get("bind_addrs", OCUDU_DEFAULTS[("cu_cp", "amf", "bind_addrs")])
+    return str(binds[0] if isinstance(binds, list) and binds else binds)
+
+
 def _default_for(path: Path, given: dict):
+    if path == ("cu_up", "ngu", "socket", 0, "bind_addr"):
+        return default_ngu_bind(given)
     if len(path) == 3 and path[0] == "cells" and path[2] == "sector_id":
         # imported here: yaml_to_netconf imports this module
         from yaml_to_netconf import sector_ids  # pylint: disable=import-outside-toplevel,cyclic-import
