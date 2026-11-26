@@ -47,6 +47,23 @@ To reset the health status send the following command to the server:
 
 An example Docker and k8s integration is provided.
 
+### Seeding the datastore from a gNB config
+
+`src/yaml_to_netconf.py` turns an OCUDU YAML config into the initial NETCONF config of the matching netconf
+profile (its `--custom-config`), over the netconf image's bundled config of that profile as a scaffold; the
+profile follows from the scaffold. `--strict` renders the result back with the adapter's templates and fails
+when that would run a different config than the YAML describes; `--residual` writes the keys the model has no
+place for to a separate file, a partial config to merge into the config the adapter renders (maps by key, lists
+by index):
+
+```
+$ docker run --rm --entrypoint cat <netconf image> /opt/dev/configs/config_gnb.xml > scaffold.xml
+$ python3 src/yaml_to_netconf.py -i gnb.yaml -s scaffold.xml -o seed.xml --strict --residual residual.yaml
+```
+
+`src/render_config.py` is the other direction: it renders the YAML config the adapter would write for a
+NETCONF config, offline.
+
 With `--ru_supervise`, `GET /ru/status` reports the O-RU as the M-plane session
 sees it and `GET /ru/ready` answers 200 only once the session is supervised and
 the carriers are active (503 otherwise), for a probe of whatever must wait for

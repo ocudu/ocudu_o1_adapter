@@ -2,50 +2,48 @@
 # SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 # SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
-"""Reverse of the O1 adapter: render a srsRAN gNB/CU/DU YAML config into a NETCONF (3GPP NRM) XML config.
+"""Reverse of the O1 adapter: render an OCUDU gNB/CU/DU YAML config into a NETCONF (3GPP NRM) XML config.
 
-WORK IN PROGRESS -- this module is incomplete and its output should not be relied on yet. The coverage
-list below is what has been inverted so far; anything outside it is passed through from the scaffold
-untouched, and both the covered set and the interfaces here are still expected to change.
+The forward path (netconf_to_yaml) projects a full 3GPP NRM NETCONF tree onto the much smaller OCUDU YAML
+config, dropping every YANG-mandatory / structural field (resource ids, DNs, namespaces, priorityLabel,
+nPNIdentityList, ...). That projection is lossy, so YAML -> XML is not a clean inverse: the YAML alone cannot
+reconstruct a config that passes YANG validation.
 
-The forward path (netconf_to_yaml) projects a full 3GPP NRM NETCONF tree onto the much
-smaller srsRAN YAML config, dropping every YANG-mandatory / structural field (resource ids, DNs,
-namespaces, priorityLabel, gNBId, nPNIdentityList, ...). That projection is lossy, so YAML -> XML is
-not a clean inverse: the YAML alone cannot reconstruct a config that passes YANG validation.
+This module therefore works by *scaffold + overlay + prune*: it starts from a base seed XML (the netconf
+image's bundled config of the matching profile, which carries every mandatory field) and writes only the
+leaves the YAML determines, applying the inverse of each forward transform. Where the forward path renders a
+key whether or not the YAML has it (the gNB identity, a cell's standard attributes, the AMF addresses and
+tracking area, the CU-UP's PLMNs and NG-U address, a cell's sector_id), the seed carries OCUDU's own default
+for a YAML without the key (seed_check.OCUDU_DEFAULTS), never the scaffold's value.
 
-This module therefore works by *scaffold + overlay + prune*: it starts from a base seed XML (which
-already carries every mandatory field) and overwrites only the leaves that the YAML actually carries,
-applying the inverse of each forward transform. The result is guaranteed structurally valid because the
-seed is, and the seeds under tests/configs/ are the natural scaffolds to use.
-
-The overlay records every leaf it writes, so the seed is then pruned back to what the YAML determines
-(see _prune) and the output is the *minimal* config that renders to this YAML, not a whole seed with a
-few values swapped: spare cells, endpoints and policies go, as does every extension leaf with no YAML
-key behind it. What stays is the 3GPP NRM structure of the surviving objects -- their mandatory
-attributes, list keys and DNs -- which the YAML never carries but the config cannot validate without.
+The overlay records every leaf it writes, so the seed is then pruned back to what the YAML determines (see
+_prune): spare cells, endpoints and policies go, as does every extension leaf with no YAML key behind it. What
+stays is the 3GPP NRM structure of the surviving objects -- their mandatory attributes, list keys and DNs.
 Pass minimal=False (--full) to get the whole overlaid seed instead.
 
-Every section is optional on both sides: only the network functions the scaffold provides *and* the
-YAML carries are overlaid, so a CU-UP split YAML paired with the CU-UP seed needs no GNBDUFunction at
-all -- pick the seed that matches the split. Covered so far:
+Every section is optional on both sides: only the network functions the scaffold provides *and* the YAML
+carries are overlaid, so a CU-UP split YAML paired with the CU-UP seed needs no GNBDUFunction at all -- pick
+the seed that matches the split. Inverted:
 
-  - the gNB identity: gnb_id / gnb_id_bit_length onto every function the YAML configures (the
-    gnb-id-consistency deviation wants them equal), gnb_du_id, ran_node_name and gnb_cu_up_id onto
-    their function
-  - GNBDUFunction: NRCellDU standard attributes (sector_id <-> cellLocalId included; every cell
-    starts from cell_cfg, and a YAML with no cells list has the one cell cell_cfg describes), all
-    ocudu_nrcelldu_* channel/base extensions, the per-cell OFH extension, RRMPolicyRatio (from
-    cell_cfg), and the standalone DU's F1 endpoints: f1ap.addrs / bind_addrs -> EP_F1C remote /
-    local address, f1u.socket[0].bind_addr -> EP_F1U local address, f1u.bind_port / peer_port -> the
-    EP_F1U extension
-  - GNBCUCPFunction: the NG-C / E1 / F1-C endpoints, the flat amf.* knobs, and a tracking area's
-    tac -> nRTAC, plmn -> pLMNId and tai_slice_support_list -> RRMPolicyRatio members
-  - GNBCUUPFunction: the E1 / NG-U / F1-U endpoints (incl. the F1-U GTP-U ports) and test_mode
-  - the top-level log, pcap and metrics blocks, and the flat sections in _FLAT_SECTIONS (ru_sdr,
-    ru_dummy, hal, remote_control), all routed back to the function extension they came from
+  - the gNB identity (gnb_id, gnb_id_bit_length, gnb_du_id, ran_node_name, gnb_cu_up_id) onto every function
+    the seed keeps
+  - GNBDUFunction: NRCellDU standard attributes (every cell starts from cell_cfg; a YAML with no cells list
+    has the one cell cell_cfg describes), the ocudu_nrcelldu_* extensions including the SIBs (seed_xml
+    numbers their list entries), the per-cell OFH extension (top-level ru_ofh base-cell keys handed down to
+    each cell as the gNB does), RRMPolicyRatio, test_mode and the standalone DU's F1 endpoints
+  - GNBCUCPFunction (seed_cucp): the NG-C / E1 / F1-C endpoints and their OCUDU extensions, the tracking
+    area, the extension's scalars, rrc, security and xnap timers, and mobility: report configs, an NRCellCU
+    per cell of this gNB with its NRCellRelations, and the cells of other gNBs as ExternalNRCellCU objects of
+    an ExternalGNBCUCPFunction with their NRFrequency
+  - GNBCUUPFunction: PLMNs, the E1 / NG-U / F1-U endpoints (incl. the GTP-U ports and no_core), test_mode
+  - e2, log, pcap, metrics and the flat sections in _FLAT_SECTIONS, each routed back to the function
+    extension the forward path reads it from
 
-cu_cp.mobility is the one section with a matching function that is still not inverted; it and the
-top-level sections in _UNINVERTED_SECTIONS (test_mode) are kept as the scaffold has them and reported.
+With --strict or --residual the seed is checked by rendering it back with the adapter's own templates
+(seed_check): a key the round trip changes, a list entry it drops or a key it adds that is not OCUDU's default
+is an error, and a key it does not reproduce goes into the residual, a partial config of the same shape for
+the keys the model has no place for (merge it into the rendered config: maps by key, lists by index). The
+YANG itself is checked by the netconf server when it loads the seed.
 """
 
 import argparse
@@ -137,13 +135,6 @@ _METRICS_FUNCTION_LEAVES = {
     "GNBCUCPFunction": {"cu_cp_report_period", "enable_pdcp", "enable_rrc", "enable_ngap"},
     "GNBCUUPFunction": {"cu_up_report_period", "enable_e1ap", "enable_pdcp", "enable_nrup_cu", "skip_cu_up_executor"},
 }
-
-# The rest of the top-level YAML sections, mapped to the scaffold node each one is rendered from on the
-# forward path (ConfigManager.write_full_config). Minimal pruning cannot trim these against the YAML
-# because there is no inverse for them, so it works at whole-node granularity instead: a section the YAML
-# carries keeps its node exactly as the scaffold has it, and a section the YAML never mentions is dropped
-# like any other redundant subtree. Either way the config still renders back to the YAML it came from.
-_UNINVERTED_SECTIONS: Dict[str, str] = {}
 
 # Everything the OCUDU YANG augmentations add is named with this prefix, which is what lets minimal
 # pruning tell adapter payload apart from the 3GPP NRM structure it hangs off (see _prune).
@@ -670,20 +661,6 @@ def _is_object(value):
     return False
 
 
-def _keep_uninverted(node, keep_nodes, written):
-    """Record the nodes feeding YAML sections this module cannot invert, so pruning leaves them intact.
-
-    Marking them as written is exactly the claim being made: the YAML does determine this subtree, just
-    not leaf by leaf, so the pruner must treat it as the YAML's own content.
-    """
-    for key, value in node.items():
-        if key in keep_nodes:
-            written.add((id(node), key))
-        for entry in value if isinstance(value, list) else [value]:
-            if isinstance(entry, dict):
-                _keep_uninverted(entry, keep_nodes, written)
-
-
 def _prune(node, written, extension=False):
     """Drop everything the YAML does not determine from a scaffold node, in place.
 
@@ -787,11 +764,9 @@ def overlay(yaml_cfg, scaffold, minimal=True):
 
     unhandled = [key for key in yaml_cfg if key not in _HANDLED_SECTIONS]
     if unhandled:
-        logging.warning("No overlay for top-level section(s) %s; left as the scaffold has them", ", ".join(unhandled))
+        logging.warning("No overlay for top-level section(s) %s", ", ".join(unhandled))
 
     if minimal:
-        keep_nodes = {_UNINVERTED_SECTIONS[key] for key in unhandled if key in _UNINVERTED_SECTIONS}
-        _keep_uninverted(managed_element, keep_nodes, written)
         _prune(managed_element, written)
 
     return scaffold
@@ -861,7 +836,7 @@ def main(argv=None):
         "--scaffold",
         required=True,
         help="Base seed NETCONF XML (source of the mandatory 3GPP NRM structure) matching the split the YAML "
-        "was written for, e.g. tests/configs/du/du_config_1.xml or tests/configs/cuup/cuup_config_1.xml",
+        "was written for: the netconf image's bundled /opt/dev/configs/config_<profile>.xml",
     )
     parser.add_argument("-o", "--output", help="Output XML file (default: stdout)")
     parser.add_argument(
