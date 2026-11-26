@@ -306,21 +306,6 @@ def _inherit(defaults, cell):
     return cell
 
 
-def sector_ids(cells):
-    """Each cell's sector_id as the gNB fills in the missing ones: the next id not taken by an earlier cell
-    (apps/units/flexible_o_du/o_du_high/du_high/du_high_config_cli11_schema.cpp:3344 @690d1c25)."""
-    ids, next_id = [], 0
-    for cell in cells:
-        explicit = (cell or {}).get("sector_id")
-        if explicit is None:
-            ids.append(next_id)
-            next_id += 1
-        else:
-            ids.append(int(explicit))
-            next_id = max(next_id, int(explicit) + 1)
-    return ids
-
-
 def _cells_with_defaults(yaml_cfg):
     """The cells as the gNB reads them: every cells entry starts from cell_cfg, and a YAML with no
     cells list has exactly one cell, cell_cfg itself. slicing stays out of the cells: it goes to the
@@ -338,7 +323,7 @@ def overlay_du(yaml_cfg, gnbdu, written):
         raise ValueError("scaffold GNBDUFunction has no NRCellDU to overlay onto")
 
     overlaid = []
-    for index, (yaml_cell, sector_id) in enumerate(zip(yaml_cells, sector_ids(yaml_cells))):
+    for index, (yaml_cell, sector_id) in enumerate(zip(yaml_cells, seed_check.sector_ids(yaml_cells))):
         if index < len(scaffold_cells):
             cell_xml = scaffold_cells[index]
         else:  # more cells than the scaffold provides: clone the first as a template
@@ -400,35 +385,27 @@ def _overlay_du_f1(yaml_cfg, gnbdu, written):
 
 
 # pylint: disable=too-many-locals,too-many-branches
+def _overlay_cuup_plmns(gnbcuup, plmn_list, written):
+    """The CU-UP's pLMNInfoList: one entry per PLMN, each with the slice keys of the scaffold's first entry
+    (the list is keyed by mcc/mnc/sd/sst; the forward path renders the distinct PLMNs)."""
+    attrs = gnbcuup.setdefault("attributes", {})
+    template = next(iter(_ensure_list(attrs.get("pLMNInfoList"))), None)
+    if template is None:
+        logging.warning("Scaffold GNBCUUPFunction has no pLMNInfoList; dropping cu_up.plmn_list")
+        return
+    entries = []
+    for plmn in plmn_list:
+        split = _split_plmn(plmn)
+        if split is None:
+            logging.warning('cu_up.plmn_list entry %r is not an unambiguous string; quote it (e.g. - "00101")', plmn)
+            continue
+        entries.append(dict(copy.deepcopy(template), mcc=split[0], mnc=split[1]))
+    if entries:
+        _write(attrs, "pLMNInfoList", entries, written)
+
+
 def overlay_cuup(cu_up, gnbcuup, written, ngu_default_bind="127.0.0.1"):
     """Overlay the cu_up block of a srsRAN YAML config onto a scaffold GNBCUUPFunction element, in place."""
-    plmn_list = cu_up.get("plmn_list") or []
-    if plmn_list:
-        # pLMNInfoList is keyed by mcc/mnc/sd/sst: only the PLMN halves are overlaid, the scaffold
-        # keeps its own slice keys. One entry per scaffold entry, in order.
-        plmn_infos = _ensure_list((gnbcuup.get("attributes") or {}).get("pLMNInfoList"))
-        if not plmn_infos:
-            logging.warning("Scaffold GNBCUUPFunction has no pLMNInfoList; dropping cu_up.plmn_list")
-        elif len(plmn_list) > len(plmn_infos):
-            logging.warning(
-                "cu_up.plmn_list has %d entries but the scaffold declares %d pLMNInfoList entries; "
-                "only the first %d map onto it",
-                len(plmn_list),
-                len(plmn_infos),
-                len(plmn_infos),
-            )
-        for plmn_info, plmn in zip(plmn_infos, plmn_list):
-            split = _split_plmn(plmn)
-            if split is None:
-                logging.warning(
-                    "cu_up.plmn_list entry %r is not an unambiguous string; keeping the scaffold's mcc/mnc. "
-                    'Quote the value (e.g. - "00101") to override it.',
-                    plmn,
-                )
-            else:
-                _write(plmn_info, "mcc", split[0], written)
-                _write(plmn_info, "mnc", split[1], written)
-
     e1ap = cu_up.get("e1ap") or {}
     if e1ap:
         # The adapter renders e1ap as a 'gateways' list; a hand-written CU-UP YAML uses the flat form.
@@ -795,6 +772,9 @@ def overlay(yaml_cfg, scaffold, minimal=True):
     # forward path reads gNBId off whichever function it finds first.
     kept = [key for key, _ in _FUNCTION_EXTENSIONS if _holds_write(managed_element.get(key) or {}, written)]
     _overlay_identity(managed_element, yaml_cfg, kept, written)
+    if "GNBCUUPFunction" in kept:
+        plmns = (yaml_cfg.get("cu_up") or {}).get("plmn_list") or seed_check.default_cuup_plmns(yaml_cfg)
+        _overlay_cuup_plmns(managed_element["GNBCUUPFunction"], plmns, written)
     # After the identity too: where the RIC connection leaves go depends on whether the seed keeps a CU-CP.
     if yaml_cfg.get("e2"):
         _overlay_e2(managed_element, yaml_cfg["e2"], kept, written)

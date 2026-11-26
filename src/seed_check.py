@@ -147,6 +147,21 @@ def show(path: Path) -> str:
     return out
 
 
+def sector_ids(cells):
+    """Each cell's sector_id as the gNB fills in the missing ones: the next id not taken by an earlier cell
+    (apps/units/flexible_o_du/o_du_high/du_high/du_high_config_cli11_schema.cpp:3344 @690d1c25)."""
+    ids, next_id = [], 0
+    for cell in cells:
+        explicit = (cell or {}).get("sector_id")
+        if explicit is None:
+            ids.append(next_id)
+            next_id += 1
+        else:
+            ids.append(int(explicit))
+            next_id = max(next_id, int(explicit) + 1)
+    return ids
+
+
 def default_ngu_bind(cfg) -> str:
     """The NG-U bind address the gNB uses when cu_up.ngu lists no socket: the first AMF bind address of the
     gNB or CU (apps/gnb/gnb.cpp:192, apps/cu/cu.cpp:176), the socket default 127.0.0.1 in a CU-UP alone
@@ -156,13 +171,27 @@ def default_ngu_bind(cfg) -> str:
     return str(binds[0] if isinstance(binds, list) and binds else binds)
 
 
+def default_cuup_plmns(cfg) -> list:
+    """The cu_up.plmn_list the gNB uses when the config has none: the distinct PLMNs of the CU-CP's supported
+    tracking areas in a gNB or CU (apps/gnb/gnb.cpp:198, apps/cu/cu.cpp:187), which default to 00101 like the
+    CU-UP alone (apps/cu_up/cu_up.cpp:157 @690d1c25)."""
+    amf = ((cfg or {}).get("cu_cp") or {}).get("amf") or {}
+    plmns = []
+    for area in amf.get("supported_tracking_areas") or [{"plmn_list": [{"plmn": "00101"}]}]:
+        for item in area.get("plmn_list") or []:
+            if str(item.get("plmn")) not in plmns:
+                plmns.append(str(item.get("plmn")))
+    return plmns or ["00101"]
+
+
 def _default_for(path: Path, given: dict):
+    if path[:2] == ("cu_up", "plmn_list") and len(path) <= 3:
+        plmns = default_cuup_plmns(given)
+        index = path[2] if len(path) == 3 else 0
+        return plmns[index] if isinstance(index, int) and index < len(plmns) else None
     if path == ("cu_up", "ngu", "socket", 0, "bind_addr"):
         return default_ngu_bind(given)
     if len(path) == 3 and path[0] == "cells" and path[2] == "sector_id":
-        # imported here: yaml_to_netconf imports this module
-        from yaml_to_netconf import sector_ids  # pylint: disable=import-outside-toplevel,cyclic-import
-
         cells = given.get("cells") or []
         return str(sector_ids(cells)[path[1]]) if path[1] < len(cells) else None
     text = tuple(str(part) for part in path)
