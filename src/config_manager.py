@@ -302,6 +302,16 @@ class ConfigManager:
 
         logging.debug(f"Config change detected: {diff}")
         runtime_updatable, live = self._classify(diff)
+        if (
+            runtime_updatable
+            and not self.state.session_state.get("ws_connected")
+            and self._renders_differently(raw_config)
+        ):
+            # No session to send the runtime commands over (the gNB may be restarting and have read the file
+            # already): a restart is what makes sure the gNB runs the new config. A change that leaves the config
+            # file as it is (a PerfMetricJob) needs none: the next session subscribes to the metrics anyway.
+            logging.info("Runtime change without a WebSocket session, restarting instead")
+            runtime_updatable = False
 
         if runtime_updatable:
             logging.debug("Only runtime updatable parameters changed, no need to restart application")
@@ -313,6 +323,16 @@ class ConfigManager:
         if self.write_full_config(raw_config, raw_xml):
             # The file first: the restarted gNB reads it.
             self._request_restart()
+
+    def _renders_differently(self, raw_config):
+        """Whether the new config renders another gNB config file than the last one."""
+        if self.last_config is None:
+            return True
+        try:
+            old = render_yaml(self.last_config, self._profile, self.template_filename)
+            return old != render_yaml(raw_config, self._profile, self.template_filename)
+        except jinja2_exceptions.UndefinedError:
+            return True
 
     def _classify(self, diff):
         """(runtime updatable, live): whether every changed key is one the running gNB takes without a restart,
@@ -336,9 +356,6 @@ class ConfigManager:
     async def _apply_live(self, old_config, raw_config):
         """Apply a SIB2/3/4 or mobility change with sib_update and mobility_* commands; False when it cannot be
         applied that way (no WebSocket session, a change the commands cannot make, a refused command)."""
-        if not self.state.session_state.get("ws_connected"):
-            logging.info("No WebSocket session for a live SIB/mobility update")
-            return False
         try:
             old = live_update.load_rendered(render_yaml(old_config, self._profile, self.template_filename))
             new = live_update.load_rendered(render_yaml(raw_config, self._profile, self.template_filename))
