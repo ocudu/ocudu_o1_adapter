@@ -186,6 +186,7 @@ def _check_metrics_version(result: Any) -> None:
 class PmMetrics:
     """Processes gNB WS metric payloads and O-RU samples, and pushes PM envelopes to stream targets or PM files."""
 
+    # pylint: disable-next=too-many-arguments,too-many-positional-arguments
     def __init__(
         self,
         state: AppState,
