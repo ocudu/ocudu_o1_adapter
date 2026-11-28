@@ -349,7 +349,7 @@ def load_ru_provisioning(arg_parser, args):
 async def orchestrator(args, alarm_mgr, ves_messages):
     """Orchestrator: run NETCONF + WebSocket tasks."""
     # Create shared state
-    state = AppState()
+    state = AppState(profile=args.profile)
     ru_forwarder = RuForwarder(state, args, alarm_mgr, RETRY_INTERVAL) if args.ru_forward else None
     mplane_session = MplaneSession(state, args, alarm_mgr, RETRY_INTERVAL) if args.ru_supervise else None
     pm_files = PmFiles(state, ves_messages, args.pm_dir, args.pm_sftp_url, args.profile) if args.pm_sftp_url else None

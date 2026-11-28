@@ -46,7 +46,9 @@ change is pending and `/config-healthy` reports `Error code 400` config unhealth
 not running yet, or its remote control not answering) `quit` is sent as the first command of the next session. So a
 liveness probe on `/config-healthy` restarts an OCUDU whose remote control stays unreachable or that does not exit on
 `quit`. Give such a probe more time than OCUDU needs to start. While a restart is pending the adapter holds back the
-next config change, for up to 60 seconds, so a change OCUDU can take at runtime reaches the restarted OCUDU.
+next config change, for up to 60 seconds, so a change OCUDU can take at runtime reaches the restarted OCUDU. Where
+the adapter sees OCUDU's processes (a pod with `shareProcessNamespace`), a session of an OCUDU that started after the
+config file was last written gets no `quit`: it has read the file.
 
 SIB2, SIB3 and SIB4 changes and mobility changes (report configurations, cells, neighbour relations) are applied to
 the running OCUDU with the `sib_update` and `mobility_*` remote commands instead, without a restart; a change these

@@ -6,13 +6,14 @@
 
 import asyncio
 from dataclasses import dataclass, field
-from typing import Any, Deque, Dict
+from typing import Any, Deque, Dict, Optional
 
 
 @dataclass()
 class AppState:  # pylint: disable=too-many-instance-attributes
     """Simple class to state shared across tasks."""
 
+    profile: str = ""  # --profile: gnb, du, cu, cucp, cuup or ru
     session_state = {
         "nc_connected": False,
         "ru_nc_connected": False,
@@ -41,6 +42,7 @@ class AppState:  # pylint: disable=too-many-instance-attributes
     ru_info: Dict[str, Any] = field(default_factory=dict)
 
     restart_req = False  # a config change the gNB has not restarted for yet (/config-healthy NOK)
+    config_written_at: Optional[float] = None  # when the gNB config file was last written (time.time())
     ws_connects = 0  # WS sessions opened so far; a new one may face a restarted gNB
     restart_requests = 0  # restarts asked for so far
     quit_for = None  # restart_requests when quit last went out, until the next WS session starts

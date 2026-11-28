@@ -12,6 +12,7 @@ rendering and RU forwarding.
 import asyncio
 import json
 import logging
+import time
 import xml.etree.ElementTree as ET
 from typing import Any, Dict
 from xml.sax.saxutils import escape
@@ -587,6 +588,7 @@ class ConfigManager:
             message.write(content)
             logging.info(f"Generating {self.output_filename}")
             logging.debug(f"Generated config:\n{content}")
+        self.state.config_written_at = time.time()
 
         self._enqueue_ru_forward_update(raw_xml)
 

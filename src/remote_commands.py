@@ -12,6 +12,8 @@ import logging
 from collections import deque
 from typing import Any, Deque, Dict
 
+import gnb_process
+
 WS_REPLY_TIMEOUT = 5  # seconds
 QUIT_COMMAND = json.dumps({"cmd": "quit"})
 
@@ -34,8 +36,16 @@ def resolve_ws_reply(replies: Dict[str, Deque[asyncio.Future]], msg: str):
 
 def session_start_command(state) -> str:
     """The first command of a new WS session: quit for a config change the gNB has not restarted for yet (it may
-    have read the config file before the change), else the metrics subscription."""
+    have read the config file before the change), else the metrics subscription. A gNB process that started after
+    the config file was last written has read it, so it needs no quit."""
     state.ws_session_started()
+    if (
+        state.restart_req
+        and state.config_written_at is not None
+        and gnb_process.started_after(state.profile, state.config_written_at)
+    ):
+        logging.info("The gNB started after the last config change, no quit needed")
+        state.clear_restart()
     if state.restart_req:
         logging.info("Restart pending, sending quit cmd")
         return QUIT_COMMAND
