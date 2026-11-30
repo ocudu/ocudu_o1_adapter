@@ -112,7 +112,9 @@ _HANDLED_SECTIONS = (
 
 # Every function declares ocudu_metrics_extensions, but each with its own periodicity and layer leaves
 # (metrics-extensions.yang), so the metrics block is routed leaf by leaf. Leaf names are unique across
-# the periodicity and layers containers, so a flat set per function is enough.
+# the periodicity and layers containers, so a flat set per function is enough. The gNB reads one metrics
+# section, so the leaves several functions declare exist on one function only (the YANG 'when'): the
+# common leaves on the CU-CP, else the DU, else the CU-UP; enable_pdcp on the CU-CP, else the CU-UP.
 _METRICS_COMMON_LEAVES = {
     "enable_json",
     "enable_log",
@@ -135,6 +137,11 @@ _METRICS_FUNCTION_LEAVES = {
     "GNBCUCPFunction": {"cu_cp_report_period", "enable_pdcp", "enable_rrc", "enable_ngap"},
     "GNBCUUPFunction": {"cu_up_report_period", "enable_e1ap", "enable_pdcp", "enable_nrup_cu", "skip_cu_up_executor"},
 }
+# Leaves several functions declare, and the functions that may carry them: the first one the scaffold has.
+_METRICS_SHARED_OWNERS = (
+    (_METRICS_COMMON_LEAVES, ("GNBCUCPFunction", "GNBDUFunction", "GNBCUUPFunction")),
+    ({"enable_pdcp"}, ("GNBCUCPFunction", "GNBCUUPFunction")),
+)
 
 # Everything the OCUDU YANG augmentations add is named with this prefix, which is what lets minimal
 # pruning tell adapter payload apart from the 3GPP NRM structure it hangs off (see _prune).
@@ -536,16 +543,21 @@ def _overlay_metrics(managed_element, metrics_cfg, written):
     """Overlay the top-level metrics block onto the per-function ocudu_metrics_extensions.
 
     The forward path merges the metrics of every function into one YAML block, so each leaf goes back
-    only to the functions whose YANG declares it: the common leaves to all of them, the rest per
-    _METRICS_FUNCTION_LEAVES (enable_pdcp to both CU-CP and CU-UP).
+    only to the function whose YANG takes it: a leaf several functions declare to its owner in
+    _METRICS_SHARED_OWNERS, the rest per _METRICS_FUNCTION_LEAVES.
     """
+    not_owned: dict = {func_key: set() for func_key, _ in _FUNCTION_EXTENSIONS}
+    for shared, owners in _METRICS_SHARED_OWNERS:
+        present = [func_key for func_key in owners if func_key in managed_element]
+        for func_key in present[1:]:
+            not_owned[func_key] |= shared
     routed: set = set()
     for func_key, ext_key in _FUNCTION_EXTENSIONS:
         function = managed_element.get(func_key)
         ext = function.get(ext_key) if isinstance(function, dict) else None
         if not isinstance(ext, dict) or not isinstance(ext.get("ocudu_metrics_extensions"), dict):
             continue
-        leaves = _METRICS_COMMON_LEAVES | _METRICS_FUNCTION_LEAVES[func_key]
+        leaves = (_METRICS_COMMON_LEAVES | _METRICS_FUNCTION_LEAVES[func_key]) - not_owned[func_key]
         block = _filter_leaves(metrics_cfg, leaves)
         if block:
             _merge(ext, "ocudu_metrics_extensions", block, written)
