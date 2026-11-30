@@ -262,6 +262,16 @@ def _lookup(tree, path: Path):
     return tree
 
 
+def _prune(node):
+    """node without its empty values, which flatten does not count either."""
+    if isinstance(node, dict):
+        pruned = {key: _prune(value) for key, value in node.items()}
+        return {key: value for key, value in pruned.items() if not _is_empty(value)}
+    if isinstance(node, list):
+        return [_prune(value) for value in node]
+    return node
+
+
 class SeedReport:  # pylint: disable=too-few-public-methods
     """What the round trip keeps, moves to the residual and gets wrong."""
 
@@ -275,10 +285,9 @@ class SeedReport:  # pylint: disable=too-few-public-methods
 def check(input_text: str, rendered_text: str) -> SeedReport:
     """Compare a YAML config with the config its seed renders back to."""
     report = SeedReport()
-    # BaseLoader keeps every scalar as written (OCUDU's own parser does not guess YAML 1.1 types);
-    # safe_load gives the typed values the residual is written with.
+    # BaseLoader keeps every scalar as written: OCUDU reads each scalar as text (lib/support/config_yaml.cpp:133
+    # @690d1c25) and does not guess YAML 1.1 types, so the residual is written from the same text.
     given = effective(yaml.load(input_text, Loader=yaml.BaseLoader))
-    typed = effective(yaml.safe_load(input_text))
     back_tree = effective(yaml.load(rendered_text, Loader=yaml.BaseLoader))
     align_mobility_cells(given, back_tree)
     given_flat, back_flat = flatten(given), flatten(back_tree)
@@ -301,7 +310,7 @@ def check(input_text: str, rendered_text: str) -> SeedReport:
         report.residual_keys.append(path)
 
     for root in residual_roots:
-        _insert(report.residual, root, _lookup(typed, root))
+        _insert(report.residual, root, _prune(_lookup(given, root)))
 
     for path, value in back_flat.items():
         if path in given_flat:
