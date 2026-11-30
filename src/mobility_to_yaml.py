@@ -5,6 +5,7 @@
 """The cu_cp.mobility part of netconf_to_yaml: report configs, the cells of this CU-CP (NRCellCU) and of other
 gNBs (ExternalNRCellCU) and the neighbour relations between them."""
 
+import logging
 from typing import Any, Dict, List
 
 from xml_utils import coerce_xml_value, ensure_list, timestamp_to_unix_ms
@@ -141,7 +142,10 @@ def _external_cell(attrs, gnb_id, length, frequencies):
     """The cu_cp.mobility.cells entry of an ExternalNRCellCU of the gNB (gnb_id, length)."""
     nci = (gnb_id << (36 - length)) | int(attrs["cellLocalId"])
     plmn = ensure_list(attrs.get("pLMNIdList"))[0]
-    freq = frequencies.get(dict(_dn_components(attrs.get("nRFrequencyRef", ""))).get("NRFrequency", ""), {})
+    freq_id = dict(_dn_components(attrs.get("nRFrequencyRef", ""))).get("NRFrequency", "")
+    if freq_id not in frequencies:
+        raise ValueError(f"its nRFrequencyRef names no NRFrequency of the NRNetwork: {freq_id!r}")
+    freq = frequencies[freq_id]
     cell = {
         "nr_cell_id": f"0x{nci:x}",
         "gnb_id_bit_length": length,
@@ -169,7 +173,17 @@ def _external_mobility_cells(nc_cucp):
             gnb_attrs = ext_gnb.get("attributes") or {}
             gnb_id, length = int(gnb_attrs["gNBId"]), int(gnb_attrs["gNBIdLength"])
             for ext_cell in ensure_list(ext_gnb.get("ExternalNRCellCU")):
-                cell = _external_cell(ext_cell.get("attributes") or {}, gnb_id, length, frequencies)
+                try:
+                    cell = _external_cell(ext_cell.get("attributes") or {}, gnb_id, length, frequencies)
+                except (KeyError, IndexError, TypeError, ValueError) as e:
+                    # One bad cell must not drop the whole cu_cp.mobility block; relations to it are skipped.
+                    logging.warning(
+                        "Skipping ExternalNRCellCU %s of ExternalGNBCUCPFunction %s: %s",
+                        ext_cell.get("id"),
+                        ext_gnb.get("id"),
+                        e,
+                    )
+                    continue
                 nci_by_external_id[(str(ext_gnb.get("id")), str(ext_cell.get("id")))] = int(cell["nr_cell_id"], 16)
                 cells.append(cell)
     return cells, nci_by_external_id
