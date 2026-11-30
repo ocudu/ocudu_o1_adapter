@@ -54,6 +54,9 @@ OCUDU_DEFAULTS: Dict[Path, str] = {
     ("cu_cp", "amf", "supported_tracking_areas", "0", "tac"): "7",
     ("cu_cp", "amf", "supported_tracking_areas", "0", "plmn_list", "0", "plmn"): "00101",
     ("cu_cp", "amf", "supported_tracking_areas", "0", "plmn_list", "0", "tai_slice_support_list", "0", "sst"): "1",
+    # apps/units/flexible_o_du/o_du_high/du_high/du_high_config.h:1349, :1352
+    ("cells", "*", "slicing", "*", "sched_cfg", "min_prb_policy_ratio"): "0",
+    ("cells", "*", "slicing", "*", "sched_cfg", "max_prb_policy_ratio"): "100",
     (
         "cu_cp",
         "amf",

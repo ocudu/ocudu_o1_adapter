@@ -288,10 +288,10 @@ def _overlay_rrm_policy(rrm_attrs, cell_cfg, written):
         _write(member, "sst", _scalar_to_text(slicing["sst"]), written)
     if "sd" in slicing and isinstance(member, dict):
         _write(member, "sd", _sd_to_hex(slicing["sd"]), written)
-    if "min_prb_policy_ratio" in sched:
-        _write(rrm_attrs, "rRMPolicyMinRatio", _scalar_to_text(sched["min_prb_policy_ratio"]), written)
-    if "max_prb_policy_ratio" in sched:
-        _write(rrm_attrs, "rRMPolicyMaxRatio", _scalar_to_text(sched["max_prb_policy_ratio"]), written)
+    # OCUDU's defaults when the slice leaves them out
+    # (apps/units/flexible_o_du/o_du_high/du_high/du_high_config.h:1349, :1352 @690d1c25)
+    _write(rrm_attrs, "rRMPolicyMinRatio", _scalar_to_text(sched.get("min_prb_policy_ratio", 0)), written)
+    _write(rrm_attrs, "rRMPolicyMaxRatio", _scalar_to_text(sched.get("max_prb_policy_ratio", 100)), written)
 
 
 def _inherit(defaults, cell):
