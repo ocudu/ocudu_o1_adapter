@@ -701,21 +701,23 @@ def extract_cucp_config(raw_config, du_cells=None):
             }
         ]
 
-        # Build AMF config subtree. Without an EP_NgC the gNB keeps its own AMF defaults.
+        # Build AMF config subtree. The tracking areas are rendered even without an EP_NgC, which only
+        # leaves the AMF addresses at OCUDU's defaults: without them a gNB derives its tracking areas from
+        # its cells with slice sst 1 only (apps/gnb/gnb.cpp:270 @690d1c25), and a CU keeps OCUDU's
+        # built-in TAC 7 / PLMN 00101 (apps/units/o_cu_cp/cu_cp/cu_cp_unit_config.h:64 @690d1c25).
+        amf: Dict[str, Any] = {}
         ngc = nc_cucp_config.get("EP_NgC")
-        if isinstance(ngc, dict):
-            ngc_attrs = ngc["attributes"]
-            cucp_config["amf"] = {
-                "addrs": ngc_attrs["remoteAddress"],
-                "bind_addrs": ngc_attrs["localAddress"]["ipAddress"],
-                "supported_tracking_areas": supported_tracking_areas,
-            }
-            # The OCUDU EP_NgC extension mirrors the remaining flat cu_cp.amf.* knobs (port,
-            # bind_interface, SCTP tuning, no_core, timeouts)
-            ngc_ext = ngc_attrs.get("ocudu_ep_ngc_extensions") or {}
-            for field, value in ngc_ext.items():
-                if not field.startswith("@"):  # skip xmltodict namespace attrs (@xmlns)
-                    cucp_config["amf"][field] = value
+        ngc_attrs = (ngc.get("attributes") or {}) if isinstance(ngc, dict) else {}
+        if ngc_attrs:
+            amf["addrs"] = ngc_attrs["remoteAddress"]
+            amf["bind_addrs"] = ngc_attrs["localAddress"]["ipAddress"]
+        amf["supported_tracking_areas"] = supported_tracking_areas
+        # The OCUDU EP_NgC extension mirrors the remaining flat cu_cp.amf.* knobs (port,
+        # bind_interface, SCTP tuning, no_core, timeouts)
+        for field, value in (ngc_attrs.get("ocudu_ep_ngc_extensions") or {}).items():
+            if not field.startswith("@"):  # skip xmltodict namespace attrs (@xmlns)
+                amf[field] = value
+        cucp_config["amf"] = amf
 
         # Top-level cu_cp scalars. Every scalar leaf of the GNBCUCPFunction extension maps onto a
         # cu_cp key of the same name, so they are forwarded by shape rather than by name: the
