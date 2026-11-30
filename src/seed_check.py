@@ -110,6 +110,26 @@ def effective(cfg):
     return cfg
 
 
+def _mobility_cells(cfg):
+    return (((cfg or {}).get("cu_cp") or {}).get("mobility") or {}).get("cells")
+
+
+def align_mobility_cells(cfg, rendered):
+    """cfg's cu_cp.mobility.cells in the order rendered lists them, cells it does not list last.
+
+    OCUDU keys these cells by nr_cell_id and ignores their order
+    (apps/units/o_cu_cp/cu_cp/cu_cp_config_translators.cpp:600 @690d1c25), while the render puts the
+    gNB's own cells first. The rendered order keeps the residual's list indices valid for a merge into
+    the rendered config."""
+    cells, order = _mobility_cells(cfg), _mobility_cells(rendered)
+    if not isinstance(cells, list) or not isinstance(order, list):
+        return
+    rank: Dict[Any, int] = {}
+    for index, cell in enumerate(order):
+        rank.setdefault(normalize((cell or {}).get("nr_cell_id")), index)
+    cells.sort(key=lambda cell: rank.get(normalize((cell or {}).get("nr_cell_id")), len(order)))
+
+
 def _is_empty(value):
     return value is None or value == "" or (isinstance(value, (dict, list)) and not value)
 
@@ -260,6 +280,7 @@ def check(input_text: str, rendered_text: str) -> SeedReport:
     given = effective(yaml.load(input_text, Loader=yaml.BaseLoader))
     typed = effective(yaml.safe_load(input_text))
     back_tree = effective(yaml.load(rendered_text, Loader=yaml.BaseLoader))
+    align_mobility_cells(given, back_tree)
     given_flat, back_flat = flatten(given), flatten(back_tree)
 
     residual_roots: Dict[Path, None] = {}
