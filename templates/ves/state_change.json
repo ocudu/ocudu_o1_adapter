@@ -10,7 +10,7 @@
             "reportingEntityId": "",
             "reportingEntityName": "{{ reportingEntityName }}",
             "sourceId": "",
-            "sourceName": "{{ sourceName }}",
+            "sourceName": {{ sourceName | tojson }},
             "startEpochMicrosec": {{ timeStamp }},
             "lastEpochMicrosec": {{ timeStamp }},
             "nfNamingCode": "{{ nfNamingCode }}",

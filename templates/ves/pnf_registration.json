@@ -19,7 +19,7 @@
             "lastEpochMicrosec": {{ timeStamp }},
             "eventName": "pnfRegistration_EventType5G",
             "vesEventListenerVersion": "7.2.1",
-            "sourceName": "{{ sourceName }}",
+            "sourceName": {{ sourceName | tojson }},
             "nfNamingCode": "{{ nfNamingCode }}"
         },
         "pnfRegistrationFields": {

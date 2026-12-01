@@ -281,8 +281,13 @@ class VesMessages:  # pylint: disable=too-many-instance-attributes
         # be able to tell events apart even across an outage on its side
         self.sequence = self.sequence + 1
         # Format and send request
-        self.logging.debug(f"Request: {msg}")
         formatted = json.loads(msg)
+        # the PNF registration carries the NETCONF password: keep it out of the log
+        logged = json.loads(msg)
+        login = logged["event"].get("pnfRegistrationFields", {}).get("additionalFields", {})
+        if "password" in login:
+            login["password"] = "***"
+        self.logging.debug("Request: %s", json.dumps(logged, indent=4))
 
         try:
             response = requests.post(
