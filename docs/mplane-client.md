@@ -216,17 +216,20 @@ why `--ru_role hybrid-odu` is refused together with `--ru_forward`.
 
 ```
 # provision as the O-DU account of a hybrid deployment
-./ru_controller.py --host <ru> -u <odu-user> -p <pass> --role hybrid-odu --set_full_config ...
+./ru_controller.py --host <ru> -u <odu-user> -p <pass> --known-hosts <file> --role hybrid-odu --set_full_config ...
 ```
 
 ## CLI quick reference
 
+The CLI verifies the O-RU's SSH host key against `--known-hosts` (default
+`~/.ssh/known_hosts`); `--no-hostkey-verify` skips the check (lab use only).
+
 ```
 # read everything + print the derived DU ru_ofh snippet
-./ru_controller.py --host <ru> -u <user> -p <pass> --get_config --t12-max 100 --t34-max 100
+./ru_controller.py --host <ru> -u <user> -p <pass> --known-hosts <file> --get_config --t12-max 100 --t34-max 100
 
 # full provisioning (defaults: legacy 4x4 eAxC layout)
-./ru_controller.py --host <ru> -u <user> -p <pass> --set_full_config \
+./ru_controller.py --host <ru> -u <user> -p <pass> --known-hosts <file> --set_full_config \
     --ru_mac_addr ... --du_mac_addr ... --vlan ... \
     --iq_bitwidth 9 --compression_type STATIC --rf_bandwidth_hz 100000000 \
     --dl_arfcn ... --dl_freq ... --ul_arfcn ... --ul_freq ... --tx_gain ...

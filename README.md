@@ -150,7 +150,7 @@ $ python3 src/o1_adapter.py --profile cucp
 With the option `--ru_forward` the O1 Adapter automatically forwards configuration updates from the NETCONF server of the DU to the NETCONF server of the RU. In this case it has to be ensured, that two NETCONF servers are reachable. One represents the NETCONF server on the DU and the other NETCONF server runs on the RU. Then the forwarding can be achieved by the following command:
 
 ```
-$ python3 src/o1_adapter.py --netconf_host <DU-IP-ADDRESS> --netconf_username <DU-NETCONF-USERNAME> --netconf_password <DU-USER-PASSWORD> --ru_forward --ru_netconf_host <RU-IP-ADDRESS> --ru_netconf_username <RU-NETCONF-USERNAME> --ru_netconf_password <RU-USER-PASSWORD>
+$ python3 src/o1_adapter.py --netconf_host <DU-IP-ADDRESS> --netconf_username <DU-NETCONF-USERNAME> --netconf_password <DU-USER-PASSWORD> --netconf_known_hosts <DU-KNOWN-HOSTS> --ru_forward --ru_netconf_host <RU-IP-ADDRESS> --ru_netconf_username <RU-NETCONF-USERNAME> --ru_netconf_password <RU-USER-PASSWORD> --ru_known_hosts <RU-KNOWN-HOSTS>
 ```
 
 ### Metrics alarms
@@ -219,22 +219,25 @@ Development and testing against a simulated O-RU is described in
 ## RU controller
 
 The RU controller is a stand-alone application to configure an O-RU over Mplane.
+It verifies the RU's SSH host key against `--known-hosts` (default `~/.ssh/known_hosts`); see
+[Verifying the peers](#verifying-the-peers) for the entry format. `--no-hostkey-verify` accepts any key
+(lab use only).
 Taking an example RU that exposes it's Netconf interface over `10.10.0.100` using `admin/admin` as login credentials for example, we can retrieve the current RU config with:
 
 ```
-$ ./ru_controller.py --host=10.10.0.100 -u admin -p admin -d running --get_config
+$ ./ru_controller.py --host=10.10.0.100 -u admin -p admin --known-hosts ./known_hosts -d running --get_config
 ```
 
 We can activate the carrier with:
 
 ```
-$ ./ru_controller.py --host=10.10.0.100 -u admin -p admin -d running --tx_gain=26.0 --activate_carriers --carrier_state ACTIVE
+$ ./ru_controller.py --host=10.10.0.100 -u admin -p admin --known-hosts ./known_hosts -d running --tx_gain=26.0 --activate_carriers --carrier_state ACTIVE
 ```
 
 Run a full RU configuration with:
 
 ```
-$ ./ru_controller.py --host=10.10.0.100 -u admin -p admin -d running --set_full_config --ru_mac_addr=00:a0:0a:01:a4:42 --vlan=127 --du_mac_addr=9c:69:b4:66:cd:48 --iq_bitwidth=9  --compression_type=STATIC --rf_bandwidth_hz=100000000 --dl_arfcn=649980 --dl_freq=3749700000 --tx_gain=39 --ul_arfcn=649980 --ul_freq=3749700000 --carrier_state ACTIVE
+$ ./ru_controller.py --host=10.10.0.100 -u admin -p admin --known-hosts ./known_hosts -d running --set_full_config --ru_mac_addr=00:a0:0a:01:a4:42 --vlan=127 --du_mac_addr=9c:69:b4:66:cd:48 --iq_bitwidth=9  --compression_type=STATIC --rf_bandwidth_hz=100000000 --dl_arfcn=649980 --dl_freq=3749700000 --tx_gain=39 --ul_arfcn=649980 --ul_freq=3749700000 --carrier_state ACTIVE
 ```
 
 Note: Full configuration has only been verified for a subset of configuration, e.g. with TDD 100MHz, PRACH format B4.

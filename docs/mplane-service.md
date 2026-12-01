@@ -444,6 +444,7 @@ A `restart_cause` of SUPERVISION-WATCHDOG is also logged as a warning.
 python3 src/o1_adapter.py --profile ru --ru_supervise \
     --ru_netconf_host <ru> --ru_netconf_port 830 \
     --ru_netconf_username <user> --ru_netconf_password_file <file> \
+    [--ru_known_hosts <file> | --ru_no_hostkey_verify] \
     [--ru_provision_config ru.yaml --ru_sync_timeout 300 --ru_interface_timeout 300] [--ru_role hybrid-odu] [--ru_pm] \
     [--ru_callhome --ru_callhome_bind 0.0.0.0 --ru_callhome_port 4334] \
     [--ru_supervision_interval 60 --ru_supervision_guard 10] [--rpc_log FILE]

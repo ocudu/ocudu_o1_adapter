@@ -262,37 +262,40 @@ if __name__ == "__main__":
         logger.setLevel(logging.WARNING)
 
     restrict_ssh_algorithms()
-    ssh_config = None
-    if args.known_hosts and not args.no_hostkey_verify:
-        try:
-            ssh_config = known_hosts_ssh_config(args.known_hosts, RU_SSH_CONFIG)
-        except ValueError as e:
-            parser.error(f"--known-hosts {e}")
 
     session = None  # pylint: disable=invalid-name,duplicate-code
     if not args.dry_run:
-        # Let's go
-        if args.callhome:
-            logging.info("Waiting for NETCONF call-home on %s:%d", args.callhome_bind, args.callhome_port)
-            # Accepted here rather than by manager.call_home(), which hands the bind address on as
-            # the host, so known_hosts would be searched for 0.0.0.0 instead of the RU. create_server
-            # sets SO_REUSEADDR, which call_home() does not (ncclient issue #578).
-            with socket.create_server((args.callhome_bind, args.callhome_port)) as listener:
-                client_socket, _ = listener.accept()
-            peer_host = client_socket.getpeername()[0]
-            logging.info("Call-home connection from %s", peer_host)
-            session = manager.connect_ssh(
-                host=peer_host,
-                sock=client_socket,
-                username=args.username,
-                password=args.password,
-                hostkey_verify=not args.no_hostkey_verify,
-                ssh_config=ssh_config,
-                look_for_keys=False,
-                allow_agent=False,
-            )
-        else:
+        ssh_config = None  # pylint: disable=invalid-name
+        if args.no_hostkey_verify:
+            logging.warning("NOT verifying the RU host key (--no-hostkey-verify)")
+        elif args.known_hosts:
             try:
+                ssh_config = known_hosts_ssh_config(args.known_hosts, RU_SSH_CONFIG)  # pylint: disable=invalid-name
+            except ValueError as e:
+                parser.error(f"--known-hosts {e}")
+        ru_host = args.host  # pylint: disable=invalid-name
+        # Let's go
+        try:
+            if args.callhome:
+                logging.info("Waiting for NETCONF call-home on %s:%d", args.callhome_bind, args.callhome_port)
+                # Accepted here rather than by manager.call_home(), which hands the bind address on as
+                # the host, so known_hosts would be searched for 0.0.0.0 instead of the RU. create_server
+                # sets SO_REUSEADDR, which call_home() does not (ncclient issue #578).
+                with socket.create_server((args.callhome_bind, args.callhome_port)) as listener:
+                    client_socket, _ = listener.accept()
+                ru_host = client_socket.getpeername()[0]
+                logging.info("Call-home connection from %s", ru_host)
+                session = manager.connect_ssh(
+                    host=ru_host,
+                    sock=client_socket,
+                    username=args.username,
+                    password=args.password,
+                    hostkey_verify=not args.no_hostkey_verify,
+                    ssh_config=ssh_config,
+                    look_for_keys=False,
+                    allow_agent=False,
+                )
+            else:
                 session = manager.connect(
                     host=args.host,
                     port=args.port,
@@ -303,24 +306,24 @@ if __name__ == "__main__":
                     look_for_keys=False,
                     allow_agent=False,
                 )  # pylint: enable=duplicate-code
-                logging.info("Connected to %s:%d as %s", args.host, args.port, args.username)
-            except transport_errors.AuthenticationError as e:
-                logging.error("Authentication failed for user '%s': %s", args.username, e)
-                sys.exit(1)
-            except transport_errors.SSHUnknownHostError as e:
-                logging.error(
-                    "Unknown host key for %s — add it to known_hosts or pass --no-hostkey-verify: %s", args.host, e
-                )
-                sys.exit(1)
-            except transport_errors.SessionCloseError as e:
-                logging.error("Session closed unexpectedly while connecting to RU: %s", e)
-                sys.exit(1)
-            except transport_errors.SSHError as e:
-                logging.error("SSH error while connecting to %s:%d: %s", args.host, args.port, e)
-                sys.exit(1)
-            except (ConnectionError, TimeoutError) as e:
-                logging.error("Couldn't connect to sysrepo on RU: %s", e)
-                sys.exit(1)
+            logging.info("Connected to %s as %s", ru_host, args.username)
+        except transport_errors.AuthenticationError as e:
+            logging.error("Authentication failed for user '%s': %s", args.username, e)
+            sys.exit(1)
+        except transport_errors.SSHUnknownHostError as e:
+            logging.error(
+                "Unknown host key for %s — add it to --known-hosts or pass --no-hostkey-verify: %s", ru_host, e
+            )
+            sys.exit(1)
+        except transport_errors.SessionCloseError as e:
+            logging.error("Session closed unexpectedly while connecting to RU: %s", e)
+            sys.exit(1)
+        except transport_errors.SSHError as e:
+            logging.error("SSH error while connecting to %s: %s", ru_host, e)
+            sys.exit(1)
+        except (ConnectionError, TimeoutError) as e:
+            logging.error("Couldn't connect to sysrepo on RU: %s", e)
+            sys.exit(1)
 
     try:
         # inside the try so a template or rendering failure still closes the session

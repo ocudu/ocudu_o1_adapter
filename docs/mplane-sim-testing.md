@@ -40,20 +40,21 @@ docker run -d --name ocudu-sim-ru -p 830:830 ocudu-netconf/ocudu-netconf:latest 
 # ready when the logs show the SSH listener on 0.0.0.0:830
 docker logs -f ocudu-sim-ru | grep -m1 "Listening on"
 
-# 3. client against the sim
-.venv/bin/python src/ru_controller.py --host localhost --port 830 -u <user> -p <pass> --get_config
-.venv/bin/python src/ru_controller.py --host localhost --port 830 -u <user> -p <pass> --set_full_config \
+# 3. client against the sim. The sim's host key changes with every container, so these skip the
+#    host key check; against a real O-RU pass --known-hosts (CLI) or --ru_known_hosts (adapter)
+.venv/bin/python src/ru_controller.py --host localhost --port 830 -u <user> -p <pass> --no-hostkey-verify --get_config
+.venv/bin/python src/ru_controller.py --host localhost --port 830 -u <user> -p <pass> --no-hostkey-verify --set_full_config \
   --ru_mac_addr <ru-mac> --vlan 127 --du_mac_addr <du-mac> \
   --iq_bitwidth 9 --compression_type STATIC --rf_bandwidth_hz 100000000 \
   --dl_arfcn 649980 --dl_freq 3749700000 --ul_arfcn 649980 --ul_freq 3749700000 \
   --tx_gain 39 --carrier_state ACTIVE
 # read back -> regenerated DU ru_ofh config (timing windows from o-ran-delay-management):
-.venv/bin/python src/ru_controller.py --host localhost --port 830 -u <user> -p <pass> --get_config
+.venv/bin/python src/ru_controller.py --host localhost --port 830 -u <user> -p <pass> --no-hostkey-verify --get_config
 
 # 4. the adapter's resident session against the sim
 .venv/bin/python src/o1_adapter.py --profile ru --ru_supervise \
   --ru_netconf_host localhost --ru_netconf_port 830 \
-  --ru_netconf_username <user> --ru_netconf_password <pass> --rpc_log /tmp/ru-rpc.log
+  --ru_netconf_username <user> --ru_netconf_password <pass> --ru_no_hostkey_verify --rpc_log /tmp/ru-rpc.log
 # watch the log: "RU M-plane session: DISCONNECTED -> CONNECTING" and the alarm lines
 
 # 4b. provision-on-connect against the sim: the profile is applied on every
@@ -61,7 +62,7 @@ docker logs -f ocudu-sim-ru | grep -m1 "Listening on"
 #     the log says "provisioned but carriers left inactive" right away
 .venv/bin/python src/o1_adapter.py --profile ru --ru_supervise \
   --ru_netconf_host localhost --ru_netconf_port 830 \
-  --ru_netconf_username <user> --ru_netconf_password <pass> \
+  --ru_netconf_username <user> --ru_netconf_password <pass> --ru_no_hostkey_verify \
   --ru_provision_config <profile.yaml> --ru_sync_timeout 0 --rpc_log /tmp/ru-rpc.log
 # restart the sim while the adapter runs: the next connect cycle re-applies the profile
 
