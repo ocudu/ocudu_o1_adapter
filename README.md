@@ -104,6 +104,17 @@ file is refused at startup rather than failing later in the handshake.
 `--netconf_tls` authenticates the server by certificate instead, and then logs this flag as
 ignored.
 
+### Registering with an SMO
+
+`--registration true` sends one `pnfRegistration` event to the VES collector at startup. The SMO
+then mounts the NETCONF server at `--oam_ipv4_address` and `--oam_port` (default: `--netconf_port`)
+with the NETCONF login, password included. Set both to the address the SMO reaches the server at,
+which differs from the adapter's own when NAT or a Kubernetes NodePort sits in between:
+
+```
+$ python3 src/o1_adapter.py --registration true --oam_ipv4_address 192.0.2.10 --oam_port 30830
+```
+
 ### Adapter component profiles
 
 The adapter ships templates for the following gNB split components: `gnb.yaml`, `cu.yaml`, `cucp.yaml`, `cuup.yaml` and `du.yaml`. Select one with `--profile`, e.g.:

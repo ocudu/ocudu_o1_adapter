@@ -59,6 +59,7 @@ class VesMessages:
         username="sample1",
         password="sample1",
         oam_ipv4_address="11.22.33.44",
+        oam_port=830,
         logging=None,
     ):
         self.url_ves = f"{scheme}://{host}:{port}/eventListener/v7"
@@ -66,6 +67,7 @@ class VesMessages:
         self.password = password
 
         self.oam_ipv4_address = oam_ipv4_address
+        self.oam_port = oam_port
 
         self.sequence = 0
         self.logging = logging
@@ -73,7 +75,7 @@ class VesMessages:
     def send_pnf_registration(self, netconf_username, netconf_password):
         """
         Sends a PNF (Physical Network Function) registration message to the VES (Virtual Event Streaming) collector.
-        The SMO mounts the NETCONF server at the OAM address with the given login, under the same source
+        The SMO mounts the NETCONF server at the OAM address and port with the given login, under the same source
         name the alarms carry.
 
         References:
@@ -92,6 +94,7 @@ class VesMessages:
             password=netconf_password,
             softwareVersion=self._NF_VERSION,
             oamV4IpAddress=self.oam_ipv4_address,
+            oamPort=self.oam_port,
             timeStamp=int(current_time.timestamp() * 1000000),
             eventTime=current_time.isoformat() + "Z",
             eventId=socket.getfqdn() + "_" + current_time.isoformat() + "Z",

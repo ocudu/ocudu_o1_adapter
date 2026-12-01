@@ -721,6 +721,7 @@ if __name__ == "__main__":
         default="11.22.33.44",
         help="OAM IPv4 address",
     )
+    parser.add_argument("--oam_port", type=int, help="Port the PNF registration announces (default: --netconf_port)")
     parser.add_argument(
         "-r",
         "--registration",
@@ -964,6 +965,7 @@ if __name__ == "__main__":
         password=cmd_args.ves_password,
         scheme=cmd_args.ves_scheme,
         oam_ipv4_address=cmd_args.oam_ipv4_address,
+        oam_port=cmd_args.oam_port or cmd_args.netconf_port,
         logging=logging,
     )
     if cmd_args.registration:

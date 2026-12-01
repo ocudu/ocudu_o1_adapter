@@ -26,7 +26,7 @@
             "additionalFields": {
                 "protocol": "SSH",
                 "password": {{ password | tojson }},
-                "oamPort": "830",
+                "oamPort": "{{ oamPort }}",
                 "betweenAttemptsTimeout": "2000",
                 "keepaliveDelay": "120",
                 "sleep-factor": "1.5",
