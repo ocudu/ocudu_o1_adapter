@@ -109,7 +109,9 @@ ignored.
 `--registration true` sends one `pnfRegistration` event to the VES collector at startup. The SMO
 then mounts the NETCONF server at `--oam_ipv4_address` and `--oam_port` (default: `--netconf_port`)
 with the NETCONF login, password included. Set both to the address the SMO reaches the server at,
-which differs from the adapter's own when NAT or a Kubernetes NodePort sits in between:
+which differs from the adapter's own when NAT or a Kubernetes NodePort sits in between. The
+registration always announces NETCONF over SSH with the password login, also with `--netconf_tls`
+(the TLS endpoint runs alongside SSH), so `--oam_port` is the SSH port, never the TLS one:
 
 ```
 $ python3 src/o1_adapter.py --registration true --oam_ipv4_address 192.0.2.10 --oam_port 30830

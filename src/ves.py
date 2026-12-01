@@ -26,6 +26,7 @@ class VesMessages:
         username (str): The username for authentication with the VES collector.
         password (str): The password for authentication with the VES collector.
         oam_ipv4_address (str): The OAM IPv4 address.
+        oam_port (int): The port of the NETCONF server the PNF registration announces.
     """
 
     _HEADERS = {"Content-Type": "application/json"}

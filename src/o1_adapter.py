@@ -721,7 +721,7 @@ if __name__ == "__main__":
         default="11.22.33.44",
         help="OAM IPv4 address",
     )
-    parser.add_argument("--oam_port", type=int, help="Port the PNF registration announces (default: --netconf_port)")
+    parser.add_argument("--oam_port", type=int, help="SSH port the registration announces (default: --netconf_port)")
     parser.add_argument(
         "-r",
         "--registration",
