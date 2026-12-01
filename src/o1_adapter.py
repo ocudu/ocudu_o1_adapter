@@ -659,8 +659,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "-a",
         "--autoheal",
-        type=bool,
-        default=False,
+        action="store_true",
         help="Whether to reset health after one health check",
     )
     # WS parameters
@@ -722,13 +721,8 @@ if __name__ == "__main__":
         help="OAM IPv4 address",
     )
     parser.add_argument("--oam_port", type=int, help="SSH port the registration announces (default: --netconf_port)")
-    parser.add_argument(
-        "-r",
-        "--registration",
-        type=bool,
-        default=False,
-        help="Send PNF registration on startup",
-    )
+    parser.add_argument("--source_name", default="ocududu", help="sourceName of the VES events; unique per adapter")
+    parser.add_argument("-r", "--registration", action="store_true", help="Send PNF registration on startup")
 
     # File-based PM reporting
     parser.add_argument(
@@ -958,6 +952,8 @@ if __name__ == "__main__":
         cmd_args.netconf_ssh_config = NETCONF_SSH_CONFIG
         logging.info("Verifying the NETCONF server host key against %s", cmd_args.netconf_known_hosts)
 
+    if cmd_args.registration and cmd_args.oam_ipv4_address == parser.get_default("oam_ipv4_address"):
+        parser.error("--registration needs --oam_ipv4_address, the address the SMO reaches the NETCONF server at")
     ves = VesMessages(
         host=cmd_args.ves_host,
         port=cmd_args.ves_port,
@@ -966,6 +962,7 @@ if __name__ == "__main__":
         scheme=cmd_args.ves_scheme,
         oam_ipv4_address=cmd_args.oam_ipv4_address,
         oam_port=cmd_args.oam_port or cmd_args.netconf_port,
+        source_name=cmd_args.source_name,
         logging=logging,
     )
     if cmd_args.registration:

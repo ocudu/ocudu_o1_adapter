@@ -106,15 +106,18 @@ ignored.
 
 ### Registering with an SMO
 
-`--registration true` sends one `pnfRegistration` event to the VES collector at startup. The SMO
+`--registration` sends one `pnfRegistration` event to the VES collector at startup. The SMO
 then mounts the NETCONF server at `--oam_ipv4_address` and `--oam_port` (default: `--netconf_port`)
-with the NETCONF login, password included. Set both to the address the SMO reaches the server at,
-which differs from the adapter's own when NAT or a Kubernetes NodePort sits in between. The
+with the NETCONF login, password included. Set both to the address the SMO reaches the server at
+(`--registration` refuses to start without `--oam_ipv4_address`), which differs from the adapter's own when NAT or a Kubernetes NodePort sits in between. The
 registration always announces NETCONF over SSH with the password login, also with `--netconf_tls`
-(the TLS endpoint runs alongside SSH), so `--oam_port` is the SSH port, never the TLS one:
+(the TLS endpoint runs alongside SSH), so `--oam_port` is the SSH port, never the TLS one.
+
+The SMO files the alarms and state changes under the mounted node by their `sourceName`,
+`--source_name` (default: `ocududu`). Give each adapter registering with the same SMO its own name:
 
 ```
-$ python3 src/o1_adapter.py --registration true --oam_ipv4_address 192.0.2.10 --oam_port 30830
+$ python3 src/o1_adapter.py --registration --oam_ipv4_address 192.0.2.10 --oam_port 30830 --source_name du1
 ```
 
 ### Adapter component profiles

@@ -15,7 +15,7 @@ import requests
 from jinja2 import Environment, exceptions, FileSystemLoader
 
 
-class VesMessages:
+class VesMessages:  # pylint: disable=too-many-instance-attributes
     """
     VesMessages class is responsible for sending various types of messages
     to the VES (Virtual Event Streaming) collector.
@@ -27,6 +27,7 @@ class VesMessages:
         password (str): The password for authentication with the VES collector.
         oam_ipv4_address (str): The OAM IPv4 address.
         oam_port (int): The port of the NETCONF server the PNF registration announces.
+        source_name (str): The sourceName of the PNF registration, alarm and state change events.
     """
 
     _HEADERS = {"Content-Type": "application/json"}
@@ -35,7 +36,6 @@ class VesMessages:
     _NF_VERSION = "25.04"
     _REPORTING_ENTITY = "ocududu"
     _NF_NAMING_CODE = "123"
-    _SOURCE_NAME = "ocududu"
     _POST_TIMEOUT = 10
     # alarm_manager.AlarmType names -> 3GPP TS 28.532 eventType literals
     _ALARM_TYPES = {
@@ -61,6 +61,7 @@ class VesMessages:
         password="sample1",
         oam_ipv4_address="11.22.33.44",
         oam_port=830,
+        source_name="ocududu",
         logging=None,
     ):
         self.url_ves = f"{scheme}://{host}:{port}/eventListener/v7"
@@ -69,6 +70,7 @@ class VesMessages:
 
         self.oam_ipv4_address = oam_ipv4_address
         self.oam_port = oam_port
+        self.source_name = source_name
 
         self.sequence = 0
         self.logging = logging
@@ -89,7 +91,7 @@ class VesMessages:
         msg = template.render(
             nfVendorName=self._NF_VENDOR,
             reportingEntityName=self._REPORTING_ENTITY,
-            sourceName=self._SOURCE_NAME,
+            sourceName=self.source_name,
             nfNamingCode=self._NF_NAMING_CODE,
             username=netconf_username,
             password=netconf_password,
@@ -155,7 +157,7 @@ class VesMessages:
             nfVendorName=self._NF_VENDOR,
             reportingEntityName=self._REPORTING_ENTITY,
             softwareVersion=self._NF_VERSION,
-            sourceName="ocududu",
+            sourceName=self.source_name,
             sourceId="noIdea",
             sequence=self.sequence,
             oamV4IpAddress=self.oam_ipv4_address,
@@ -217,7 +219,7 @@ class VesMessages:
             nfVendorName=self._NF_VENDOR,
             reportingEntityName=self._REPORTING_ENTITY,
             softwareVersion=self._NF_VERSION,
-            sourceName=self._SOURCE_NAME,
+            sourceName=self.source_name,
             sequence=self.sequence,
             oamV4IpAddress=self.oam_ipv4_address,
             timeStamp=int(current_time.timestamp() * 1000000),
