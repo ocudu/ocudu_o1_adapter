@@ -3,6 +3,11 @@
   SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
   SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 -#}
+{% macro mapping(node, indent) %}{% for key, value in node.items() %}
+{{ " " * indent }}{{ key }}:{% if value is mapping %}{{ mapping(value, indent + 2) }}{% elif value is string %} {{ value }}{% else %} {{ value | tojson }}{% endif %}{% endfor %}{% endmacro %}
+{% if expert_execution_config %}
+expert_execution:{{ mapping(expert_execution_config, 2) }}
+{% endif %}
 log:{% for key, value in log_config.items() %}
   {{ key }}: {{ value }}
 {% endfor %}

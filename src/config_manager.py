@@ -37,6 +37,7 @@ from netconf_to_yaml import (
     extract_rrm_policy_ratio_config,
     extract_ssb_runtime_config,
     extract_top_level_config,
+    get_du_cell_config,
 )
 from remote_commands import WsRemoteCommands
 from ru_forwarder import forward_nodes_filter
@@ -111,7 +112,7 @@ def build_template_context(raw_config, profile):
     hal_config = {}
     metrics_config: Dict[str, Any] = {}
     expert_phy_config = {}
-    expert_execution_config = {}
+    expert_execution_config: Dict[str, Any] = {}
     remote_control_config = {}
     pcap_config: Dict[str, Any] = {}
     ru_dummy_config = {}
@@ -139,9 +140,14 @@ def build_template_context(raw_config, profile):
         expert_phy = ext.get("ocudu_expert_phy_extensions")
         if expert_phy is not None:
             expert_phy_config = expert_phy
-        expert_execution = ext.get("ocudu_expert_execution_extensions")
-        if expert_execution is not None:
-            expert_execution_config = expert_execution
+        # The shared options sit on one function only (YANG 'when'), the others carry their own
+        # (DU threads and affinities, CU-UP queues), so merge them.
+        expert_execution = ext.get("ocudu_expert_execution_extensions") or {}
+        for key, value in expert_execution.items():
+            if isinstance(value, dict) and key != "cell_affinities":
+                expert_execution_config.setdefault(key, {}).update(value)
+            else:
+                expert_execution_config[key] = value
         remote = ext.get("ocudu_remote_control_extensions")
         if remote is not None:
             remote_control_config = remote
@@ -174,6 +180,31 @@ def build_template_context(raw_config, profile):
 
         pcap = ext.get("ocudu_pcap_extensions") or {}
         pcap_config.update(pcap)
+    # The YANG keeps the thread containers flat; the gNB expects them under expert_execution.threads.
+    threads = {
+        key: expert_execution_config.pop(key)
+        for key in ("main_pool", "upper_phy", "ofh", "lower_phy")
+        if key in expert_execution_config
+    }
+    if threads:
+        expert_execution_config["threads"] = threads
+    ofh_affinities = expert_execution_config.get("affinities", {}).get("ofh") or {}
+    if "txrx_cpus" in ofh_affinities:
+        ofh_affinities["txrx_cpus"] = ensure_list(ofh_affinities["txrx_cpus"])
+    # cell_affinities is keyed by NRCellDU id; the gNB takes one entry per cell in cell order.
+    affinities_by_cell = {
+        entry["cell"]: entry for entry in ensure_list(expert_execution_config.pop("cell_affinities", None))
+    }
+    if affinities_by_cell:
+        expert_execution_config["cell_affinities"] = [
+            {
+                key: value
+                for key, value in affinities_by_cell.get(cell["id"], {"ru_pinning": "mask"}).items()
+                if key != "cell"
+            }
+            for cell in get_du_cell_config(raw_config)
+        ]
+
     for key in ("addrs", "bind_addrs"):
         if key in e2_config:
             # Quoted: PyYAML cannot parse a plain '::1' inside a flow sequence.
