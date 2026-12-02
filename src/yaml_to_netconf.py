@@ -92,6 +92,7 @@ _FLAT_SECTIONS = {
     "ru_dummy": "ocudu_ru_dummy_extensions",
     "hal": "ocudu_hal_extensions",
     "remote_control": "ocudu_remote_control_extensions",
+    "buffer_pool": "ocudu_buffer_pool_extensions",
 }
 
 # Top-level identity keys (what extract_top_level_config renders) -> the function attribute each

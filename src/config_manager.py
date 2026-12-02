@@ -105,10 +105,12 @@ def build_template_context(raw_config, profile):
             logging.warning(f"Couldn't extract DU F1-U config: {e}")
 
     # Function extensions (DU/CU-CP/CU-UP). testmode/hal/remote_control live only on
-    # the DU; log lives on any function (first-wins); pcap entries are merged across
-    # all functions; metrics_extensions is now per-function and gets merged
+    # the DU; log lives on any function (first-wins); buffer_pool sits on one function only
+    # (YANG 'when'); pcap entries are merged across all functions; metrics_extensions is now
+    # per-function and gets merged
     testmode_config = {"enabled": False}
     log_config: Dict[str, Any] = {}
+    buffer_pool_config: Dict[str, Any] = {}
     hal_config = {}
     metrics_config: Dict[str, Any] = {}
     expert_phy_config = {}
@@ -157,6 +159,9 @@ def build_template_context(raw_config, profile):
         ru_sdr = ext.get("ocudu_ru_sdr_extensions")
         if ru_sdr is not None:
             ru_sdr_config = ru_sdr
+        buffer_pool = ext.get("ocudu_buffer_pool_extensions")
+        if buffer_pool is not None:
+            buffer_pool_config = buffer_pool
         # Each function brings its enable_*_e2 leaf; the shared RIC connection leaves sit on the
         # CU-CP when there is one (YANG 'when' removes them from DU/CU-UP), so a plain merge
         # yields the gNB 'e2' section.
@@ -221,6 +226,7 @@ def build_template_context(raw_config, profile):
         "cuup_config": cuup_config,
         "testmode_config": testmode_config,
         "log_config": log_config,
+        "buffer_pool_config": buffer_pool_config,
         "hal_config": hal_config,
         "expert_phy_config": expert_phy_config,
         "expert_execution_config": expert_execution_config,

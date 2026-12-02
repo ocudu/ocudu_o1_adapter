@@ -8,6 +8,9 @@
 {% if expert_execution_config %}
 expert_execution:{{ mapping(expert_execution_config, 2) }}
 {% endif %}
+{% if buffer_pool_config %}
+buffer_pool:{{ mapping(buffer_pool_config, 2) }}
+{% endif %}
 log:{% for key, value in log_config.items() %}
   {{ key }}: {{ value }}
 {% endfor %}
