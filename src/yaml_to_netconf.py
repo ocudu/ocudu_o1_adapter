@@ -38,6 +38,8 @@ the seed that matches the split. Inverted:
   - GNBCUUPFunction: PLMNs, the E1 / NG-U / F1-U endpoints (incl. the GTP-U ports and no_core), test_mode
   - e2, log, pcap, metrics and the flat sections in _FLAT_SECTIONS, each routed back to the function
     extension the forward path reads it from
+  - expert_execution.threads.lower_phy onto the DU's ocudu_expert_execution_extensions; the rest of
+    expert_execution stays in the residual
 
 With --strict or --residual the seed is checked by rendering it back with the adapter's own templates
 (seed_check): a key the round trip changes, a list entry it drops or a key it adds that is not OCUDU's default
@@ -106,6 +108,7 @@ _IDENTITY_KEYS = {
 # Top-level YAML sections this module knows how to invert; anything else is reported and left alone.
 _HANDLED_SECTIONS = (
     ("cells", "ru_ofh", "cell_cfg", "cu_cp", "cu_up", "log", "pcap", "metrics", "f1ap", "f1u", "e2", "test_mode")
+    + ("expert_execution",)
     + tuple(_FLAT_SECTIONS)
     + tuple(_IDENTITY_KEYS)
 )
@@ -617,14 +620,32 @@ def _overlay_test_mode(managed_element, test_mode, written):
             logging.warning("Ignoring test_mode.%s: the model carries test_mode.test_ue only", key)
 
 
+def _overlay_expert_execution(managed_element, expert_execution, written):
+    """Overlay expert_execution.threads.lower_phy onto the DU's ocudu_expert_execution_extensions.
+
+    The YANG keeps the thread containers flat and the forward path moves them under
+    expert_execution.threads, so lower_phy goes back to the top of the container. The other keys of
+    expert_execution are not overlaid; the check puts them into the residual.
+    """
+    lower_phy = (expert_execution.get("threads") or {}).get("lower_phy")
+    if not lower_phy:
+        return
+    ext = (managed_element.get("GNBDUFunction") or {}).get("ocudu_gnbdufunction_extensions")
+    if not isinstance(ext, dict) or not isinstance(ext.get("ocudu_expert_execution_extensions"), dict):
+        logging.warning("Scaffold has no DU ocudu_expert_execution_extensions; dropping its lower_phy")
+        return
+    _merge(ext["ocudu_expert_execution_extensions"], "lower_phy", lower_phy, written)
+
+
 def _overlay_common_sections(managed_element, yaml_cfg, written):
-    """Overlay the test_mode, log, pcap and metrics blocks; returns the ones the YAML carries."""
+    """Overlay the test_mode, log, pcap, metrics and expert_execution blocks; returns the ones the YAML carries."""
     overlaid = []
     for section, overlay_section in (
         ("test_mode", _overlay_test_mode),
         ("log", _overlay_log),
         ("pcap", _overlay_pcap),
         ("metrics", _overlay_metrics),
+        ("expert_execution", _overlay_expert_execution),
     ):
         if yaml_cfg.get(section):
             overlay_section(managed_element, yaml_cfg[section], written)
