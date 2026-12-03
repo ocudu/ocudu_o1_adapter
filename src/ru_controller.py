@@ -117,7 +117,13 @@ if __name__ == "__main__":
         help="known_hosts file carrying the RU's SSH host key (default: ~/.ssh/known_hosts)",
     )
     parser.add_argument("--no-hostkey-verify", action="store_true", help="Accept any RU SSH host key (lab use only)")
-    parser.add_argument("-d", "--datastore", type=str, default="running", help="Datastore to use")
+    parser.add_argument(
+        "-d",
+        "--datastore",
+        type=str,
+        default="running",
+        help="Datastore to read the configuration from; edits go to candidate when the RU supports it, else running",
+    )
     parser.add_argument(
         "--role",
         choices=ROLES,

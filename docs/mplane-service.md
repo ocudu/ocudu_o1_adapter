@@ -470,7 +470,7 @@ runs alongside those loops.
 | `--ru_interface_timeout` | 300 | seconds to wait, as `hybrid-odu`, for the management plane's VLAN interface before deferring provisioning to the next connect cycle (0 = read once) |
 | `--ru_role` | sudo | account role the session's client acts as (`sudo` or `hybrid-odu`, Table 6.5-1); requires `--ru_supervise`; `hybrid-odu` is refused with `--ru_forward`, whose writes are `sudo` |
 | `--ru_pm` | off | configure and activate the O-RU's measurement objects on every connect cycle (requires `--ru_supervise`; the results stream regardless) |
-| `--ru_datastore` | running | O-RU datastore |
+| `--ru_datastore` | running | O-RU datastore to read the configuration from; edits always follow the locking rules in [mplane-client.md](mplane-client.md#provisioning) |
 | `--rpc_log` | off | append the raw NETCONF conversation (every rpc, rpc-reply and notification) to a file |
 
 ## What it deliberately does not do

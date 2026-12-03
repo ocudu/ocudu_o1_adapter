@@ -529,7 +529,7 @@ if __name__ == "__main__":
         "--ru_datastore",
         type=str,
         default="running",
-        help="RU datastore to use",
+        help="RU datastore to read the configuration from; edits go to candidate when the RU supports it, else running",
     )
     parser.add_argument(
         "--ru_supervise",

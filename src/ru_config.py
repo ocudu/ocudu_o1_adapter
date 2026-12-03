@@ -69,6 +69,14 @@ WRITABLE_MODULES = {
     ROLE_HYBRID_ODU: frozenset({"o-ran-supervision", "o-ran-uplane-conf", "o-ran-processing-element"}),
 }
 
+# A datastore another client holds locked (the SMO, in a hybrid deployment) is
+# retried after a wait (O-RAN WG4 M-plane specification, clause 9.1.5).
+LOCK_ATTEMPTS = 5
+LOCK_RETRY_INTERVAL_S = 2.0
+_CAPABILITY_PREFIX = "urn:ietf:params:netconf:capability:"
+# connection, reply-timeout and transport failures of an RPC
+_FAILURES = (ConnectionError, TimeoutError, TimeoutExpiredError, transport_errors.TransportError)
+
 
 def _measurement_objects_in_error(err, candidates):
     """Measurement-object names from `candidates` the O-RU named in its rpc-error.
@@ -184,34 +192,86 @@ class RuConfig:  # pylint: disable=too-many-public-methods,too-many-instance-att
         )
         return False
 
-    def edit_config(self, xml_request, description="XML config"):
-        """Push one edit-config to the O-RU.
+    def _lock(self, target, description):
+        """Lock `target`, retrying a lock-denied lock LOCK_ATTEMPTS times, LOCK_RETRY_INTERVAL_S apart."""
+        for attempt in range(1, LOCK_ATTEMPTS + 1):
+            try:
+                self.netconf_manager.lock(target=target)
+                return
+            except rpc_ops.RPCError as e:
+                if e.tag != "lock-denied" or attempt == LOCK_ATTEMPTS:
+                    for line in describe_rpc_errors(e):
+                        logging.error("NETCONF RPC error locking %s for %s: %s", target, description, line)
+                    raise
+                logging.warning(
+                    "The %s datastore is locked by another client; retrying %s in %.0f s (attempt %d of %d)",
+                    target,
+                    description,
+                    LOCK_RETRY_INTERVAL_S,
+                    attempt,
+                    LOCK_ATTEMPTS,
+                )
+                time.sleep(LOCK_RETRY_INTERVAL_S)
+            except _FAILURES as e:
+                logging.error("Error locking %s for %s: %s", target, description, e)
+                raise
 
-        A rejected edit raises the ncclient RPCError after its rpc-errors are
-        logged; connection, reply-timeout and transport failures are logged
-        once and re-raised. A dry run only logs the payload. Not role-gated:
-        the role check happens in _set_config_from_template, before rendering.
+    def edit_config(self, xml_request, description="XML config"):
+        """Push one edit-config to the O-RU (O-RAN WG4 M-plane specification, clauses 9.1.5 and 9.1.6).
+
+        The target datastore is locked first (see _lock). When the O-RU
+        advertises :candidate, the edit goes to candidate and is committed;
+        otherwise it goes to running, with rollback-on-error when advertised.
+        A failed edit or commit discards the candidate changes, and the lock
+        is released either way. A rejected RPC raises the ncclient RPCError
+        after its rpc-errors are logged; connection, reply-timeout and
+        transport failures are logged once and re-raised. A dry run only logs
+        the payload. Not role-gated: the role check happens in
+        _set_config_from_template, before rendering.
         """
         logging.info("Editing %s", description)
         logging.debug("%s", xml_request)
-        if not self.dry_run:
-            try:
-                self.netconf_manager.edit_config(
-                    config=xml_request, format="xml", target=self.datastore, default_operation=self.operation
-                )
-            except rpc_ops.RPCError as e:
-                lines = describe_rpc_errors(e)
-                if any(getattr(err, "tag", None) == "access-denied" for err in (getattr(e, "errors", None) or [e])):
-                    # NACM (RFC 8341) refused the write: the account behind self.role lacks
-                    # the privilege — a role/account misconfiguration, not an O-RU rejection
-                    logging.error("NACM denied %s for role %s: %s", description, self.role, "; ".join(lines))
-                else:
-                    for line in lines:
-                        logging.error("NETCONF RPC error editing %s: %s", description, line)
-                raise
-            except (ConnectionError, TimeoutError, TimeoutExpiredError, transport_errors.TransportError) as e:
+        if self.dry_run:
+            return
+        capabilities = tuple(getattr(self.netconf_manager, "server_capabilities", None) or ())
+        candidate = any(cap.startswith(f"{_CAPABILITY_PREFIX}candidate:") for cap in capabilities)
+        rollback = any(cap.startswith(f"{_CAPABILITY_PREFIX}rollback-on-error:") for cap in capabilities)
+        target = "candidate" if candidate else "running"
+        self._lock(target, description)
+        try:
+            self.netconf_manager.edit_config(
+                config=xml_request,
+                format="xml",
+                target=target,
+                default_operation=self.operation,
+                error_option="rollback-on-error" if rollback and not candidate else None,
+            )
+            if candidate:
+                self.netconf_manager.commit()
+        except (rpc_ops.RPCError, *_FAILURES) as e:
+            if not isinstance(e, rpc_ops.RPCError):
                 logging.error("Error editing %s: %s", description, e)
-                raise
+            elif any(getattr(err, "tag", None) == "access-denied" for err in (getattr(e, "errors", None) or [e])):
+                # NACM (RFC 8341) refused the write: the account behind self.role lacks
+                # the privilege — a role/account misconfiguration, not an O-RU rejection
+                logging.error(
+                    "NACM denied %s for role %s: %s", description, self.role, "; ".join(describe_rpc_errors(e))
+                )
+            else:
+                for line in describe_rpc_errors(e):
+                    logging.error("NETCONF RPC error editing %s: %s", description, line)
+            if candidate:
+                # a modified candidate cannot be locked again (RFC 6241, clause 7.5)
+                try:
+                    self.netconf_manager.discard_changes()
+                except (rpc_ops.RPCError, *_FAILURES) as discard_error:
+                    logging.error("Error discarding the candidate changes of %s: %s", description, discard_error)
+            raise
+        finally:
+            try:
+                self.netconf_manager.unlock(target=target)
+            except (rpc_ops.RPCError, *_FAILURES) as e:
+                logging.error("Error unlocking %s after %s: %s", target, description, e)
 
     def set_full_config(self, config_dict, skip_activation=False):
         """Set the complete configuration for the radio unit.

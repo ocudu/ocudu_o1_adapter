@@ -50,6 +50,15 @@ ones):
    `skip_activation=True` defers this step so callers can gate it on
    synchronization (`activate_full_config()` applies it later)
 
+Every edit-config follows O-RAN WG4 M-plane specification clauses 9.1.5 and
+9.1.6, so it does not collide with the SMO, which edits the same O-RU in a
+hybrid deployment. The adapter locks the target datastore first, and retries a
+`lock-denied` lock 5 times, 2 s apart. When the O-RU advertises `:candidate`,
+the adapter edits candidate and commits it, and a failed edit or commit
+discards the candidate changes. Otherwise it edits running, with
+`rollback-on-error` when the O-RU advertises it. The lock is released in both
+cases.
+
 The eAxC layout is data, not code: `dl_port_id` / `ul_port_id` /
 `prach_port_id` lists select the eAxC assignment and drive endpoint, carrier,
 link and activation entry counts (defaults preserve the legacy 4x4 layout;
