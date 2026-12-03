@@ -6,7 +6,7 @@
 
 import asyncio
 from dataclasses import dataclass, field
-from typing import Any, Deque, Dict, Optional
+from typing import Any, Deque, Dict, Optional, Tuple
 
 
 @dataclass()
@@ -47,6 +47,10 @@ class AppState:  # pylint: disable=too-many-instance-attributes
     # O-RU carriers are down for energy saving: provisioning must not wake them. None until
     # the first NETCONF config says, when that config decides it (see o1_adapter.orchestrator).
     ru_carriers_held: Optional[bool] = False
+    # Energy-saving switches to retry (ConfigManager.run): (plmn, nci) -> the cell's entry before the failed
+    # switch, kept across NETCONF reconnects; and a carrier switch-off that failed while every cell is off.
+    energy_saving_retry: Dict[Tuple[str, int], Dict[str, Any]] = field(default_factory=dict)
+    ru_carriers_off_retry = False
     restart_requests = 0  # restarts asked for so far
     quit_for = None  # restart_requests when quit last went out, until the next WS session starts
 

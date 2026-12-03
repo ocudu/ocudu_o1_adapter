@@ -294,6 +294,7 @@ class ConfigManager:
     _CELL_SWITCH_TIMEOUT = 30  # seconds for a cell switch-off/on to complete
     _RESTART_WAIT = 60  # seconds a change waits for the restart an earlier change asked for
     _CARRIER_SWITCH_TIMEOUT = 120  # seconds for the O-RU carriers to settle; the latency depends on the O-RU
+    _ENERGY_SAVING_RETRY = 60  # seconds between retries of a failed energy-saving switch
 
     def __init__(
         self,
@@ -507,7 +508,8 @@ class ConfigManager:
 
         A removed CESManagementFunction or energySavingControl counts as toBeNotEnergySaving.
         carriers_off: every cell is to be off, so the O-RU carriers go down too, once every
-        switch-off here has succeeded.
+        switch-off here has succeeded. A failed switch is retried (run) until it succeeds or the
+        request for the cell changes.
         """
         switched_off = []  # one result per switch-off attempted here
         for plmn, nci in old_cells.keys() | new_cells.keys():
@@ -520,9 +522,11 @@ class ConfigManager:
             # client locked; replace once the CU-CP has an energy-saving state (ocudu/ocudu#995, #996).
             cmd = "cell_lock" if to_energy_saving else "cell_unlock"
             cgi = {"plmn": plmn, "nci": nci}
+            # Pending until it succeeds; replaces an earlier retry of the cell.
+            self.state.energy_saving_retry[(plmn, nci)] = old_cells.get((plmn, nci), {})
             # Switch-on: the carriers first, so the cell never comes up without them.
             if not to_energy_saving and not await self._switch_ru_carriers(False):
-                logging.warning(f"Energy saving: O-RU carriers not back, cell {cgi} stays off")
+                logging.warning(f"Energy saving: O-RU carriers not back, cell {cgi} stays off until the retry")
                 continue
             logging.info(f"Energy saving: {cmd} cell {cgi}")
             if to_energy_saving:
@@ -538,6 +542,7 @@ class ConfigManager:
                 logging.warning(f"Energy saving: {cmd} cell {cgi} failed: {e!r}")
                 continue
             logging.info(f"Energy saving: cell {cgi} is {target[0]}/{target[1]}")
+            del self.state.energy_saving_retry[(plmn, nci)]
             if to_energy_saving:
                 switched_off[-1] = True
             await self._report_energy_saving(new_cell, (new_cell or old_cells[(plmn, nci)])["du_dn"], to_energy_saving)
@@ -571,6 +576,21 @@ class ConfigManager:
             await self._switch_energy_saving_cells({}, relock, carriers_off)
         elif carriers_off:
             # Only the adapter restarted: every cell is still off, keep the carriers down too.
+            await self._switch_ru_carriers(True)
+
+    async def _retry_energy_saving(self):
+        """Retry the failed cell switches whose request still stands, else a failed carrier switch-off."""
+        retry, self.state.energy_saving_retry = self.state.energy_saving_retry, {}
+        cells = extract_energy_saving_cells(self.last_config)
+        carriers_off = all_cells_energy_saving(self.last_config)
+        if retry:
+            logging.info(f"Energy saving: retrying the switch of cells {sorted(retry)}")
+            # A cell whose request changed since compares equal to its retry entry and is dropped.
+            await self._switch_energy_saving_cells(
+                retry, {key: cell for key, cell in cells.items() if key in retry}, carriers_off
+            )
+        elif self.state.ru_carriers_off_retry and carriers_off:
+            logging.info("Energy saving: retrying the O-RU carrier switch-off")
             await self._switch_ru_carriers(True)
 
     async def _switch_ru_carriers(self, to_energy_saving):
@@ -609,6 +629,8 @@ class ConfigManager:
                 "carriers": dict(states),
                 "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             }
+        # A failed switch-on is retried with its cell; a failed switch-off on its own.
+        self.state.ru_carriers_off_retry = to_energy_saving and not done
         if done:
             logging.info(f"Energy saving: O-RU carriers {states}")
             self._alarm_mgr.clear_alarm(AlarmId.RU_CARRIER_SWITCH_FAILURE, message="O-RU carriers switched")
@@ -625,12 +647,19 @@ class ConfigManager:
         if not to_energy_saving:
             sent, target = ru_config.set_array_carriers_active("ACTIVE"), "READY"
         else:
-            try:
-                # a sleeping carrier keeps READY (o-ran-uplane-conf)
-                sent, target = ru_config.set_array_carriers_active("SLEEP"), "READY"
-            except ncclient.operations.RPCError:
-                logging.info("Energy saving: O-RU rejected SLEEP, deactivating the carriers instead")
-                sent, target = ru_config.set_array_carriers_active("INACTIVE"), "DISABLED"
+            carriers = [carrier for _, carrier in ru_config.get_array_carriers(strict=True)]
+            if carriers and all(carrier.get("active") == "INACTIVE" for carrier in carriers):
+                # The O-RU rejects SLEEP for an INACTIVE carrier (one it deactivated on its own, or an
+                # earlier fallback), so they stay INACTIVE.
+                logging.info("Energy saving: O-RU carriers already INACTIVE, keeping them INACTIVE")
+                sent, target = True, "DISABLED"
+            else:
+                try:
+                    # a sleeping carrier keeps READY (o-ran-uplane-conf)
+                    sent, target = ru_config.set_array_carriers_active("SLEEP"), "READY"
+                except ncclient.operations.RPCError:
+                    logging.info("Energy saving: O-RU rejected SLEEP, deactivating the carriers instead")
+                    sent, target = ru_config.set_array_carriers_active("INACTIVE"), "DISABLED"
         if not sent:
             # The role may not write o-ran-uplane-conf, so the carriers kept their state; an active
             # carrier also reads READY, which would pass for SLEEP.
@@ -790,6 +819,7 @@ class ConfigManager:
             except (ncclient.operations.OperationError, ncclient.operations.TimeoutExpiredError) as e:
                 logging.warning(f"Failed to subscribe: {e}")
 
+            retry_at = 0.0  # a retry left from before a NETCONF reconnect runs at once
             while not stop_event.is_set():
                 if not self.netconf_manager.connected:
                     logging.info("NETCONF session no longer connected (worker)")
@@ -798,6 +828,14 @@ class ConfigManager:
                 if self.state.ws_connects != self._ws_connects_seen:
                     self._ws_connects_seen = self.state.ws_connects
                     await self._reapply_energy_saving()
+
+                # A failed energy-saving switch is retried every _ENERGY_SAVING_RETRY seconds, counted
+                # from when it first shows up here.
+                if not (self.state.energy_saving_retry or self.state.ru_carriers_off_retry):
+                    retry_at = asyncio.get_running_loop().time() + self._ENERGY_SAVING_RETRY
+                elif asyncio.get_running_loop().time() >= retry_at:
+                    await self._retry_energy_saving()
+                    retry_at = asyncio.get_running_loop().time() + self._ENERGY_SAVING_RETRY
 
                 # Wait for a notification on a worker thread so the event loop isn't
                 # blocked. A queued notification returns immediately; the tick timeout

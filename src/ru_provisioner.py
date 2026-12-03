@@ -82,10 +82,6 @@ PHASE_ENERGY_SAVING = "ENERGY_SAVING"  # provisioned, carriers held down on purp
 PHASE_REJECTED = "REJECTED"  # the O-RU rejected an edit or a strict read (rpc-error)
 PHASE_LOCK_DENIED = "LOCK_DENIED"  # another client held the datastore locked; retried in this cycle
 
-# How long the first provisioning waits for the first NETCONF config to say whether every
-# cell is energy saving (AppState.ru_carriers_held None).
-HELD_TIMEOUT_S = 60
-
 
 def ru_status(session_state, ru_provision, provisioning, ru_info=None):
     """The O-RU's readiness as the adapter reports it, from the session's
@@ -164,7 +160,7 @@ class RuProvisioner:  # pylint: disable=too-few-public-methods,too-many-instance
             "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
 
-    def provision(self, ru_config):
+    def provision(self, ru_config):  # pylint: disable=too-many-branches
         """Provision the O-RU, activating carriers only once sync is LOCKED.
 
         Suitable for MplaneSession.register_cycle_handler (registered right
@@ -183,15 +179,13 @@ class RuProvisioner:  # pylint: disable=too-few-public-methods,too-many-instance
         self._last_sync_state = None
         self._record(PHASE_PROVISIONING)
         try:
-            deadline = time.monotonic() + HELD_TIMEOUT_S
+            if self.app_state is not None and self.app_state.ru_carriers_held is None:
+                logging.info("Waiting for the NETCONF config before provisioning: the cells may be energy saving")
             while self.app_state is not None and self.app_state.ru_carriers_held is None:
-                # Adapter start: the energy-saving state is not read yet, and provisioning could
-                # wake carriers that are down for it. The session feeds supervision meanwhile.
-                if time.monotonic() > deadline:
-                    logging.warning(
-                        "No NETCONF config within %ss; provisioning as if not energy saving", HELD_TIMEOUT_S
-                    )
-                    break
+                # Adapter start: until the energy-saving state is read, provisioning could wake carriers
+                # that are down for it. The session feeds supervision meanwhile; a dead one recycles.
+                if not ru_config.netconf_manager.connected:
+                    raise ConnectionError("M-plane session closed while waiting for the NETCONF config")
                 time.sleep(1)
             held = self.app_state is not None and bool(self.app_state.ru_carriers_held)
             carriers = [carrier for _, carrier in ru_config.get_array_carriers(strict=True)] if held else []

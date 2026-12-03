@@ -180,7 +180,7 @@ and malfunction conditions and raises them as FM alarms towards the SMO:
 | 3008 | `FRONTHAUL_TIMING_VIOLATION` | per cell: late UL packets > `--metrics_fh_late_percent` %, any late DL slot or C/U-plane message; any symbol skipped by the OFH timing source | MAJOR |
 | 3009 | `PRACH_RECEPTION_FAILURE` | per cell: any PRACH occasion closed without a PRACH packet received (e.g. a misconfigured VLAN or PRACH eAxC on the O-RU) | MAJOR |
 | 3010 | `UL_RECEPTION_FAILURE` | per cell: any UL symbol whose reception window closed without its packet (e.g. a misconfigured VLAN or UL eAxC on the O-RU, or packets arriving too late) | MAJOR |
-| 3011 | `RU_CARRIER_SWITCH_FAILURE` | with `--ru_supervise`: the O-RU carriers did not reach their state when every cell switched to energy saving (READY for SLEEP, DISABLED for INACTIVE) or back (READY); cleared by the next successful switch | MAJOR |
+| 3011 | `RU_CARRIER_SWITCH_FAILURE` | with `--ru_supervise`: the O-RU carriers did not reach their state when every cell switched to energy saving (READY for SLEEP, DISABLED for INACTIVE) or back (READY); the switch is retried every 60 s, and the next successful one clears it | MAJOR |
 
 An alarm is raised after `--metrics_raise_consecutive` breaching reports and cleared after
 `--metrics_clear_consecutive` clean ones (3 each by default). Its severity changes alike: it escalates after

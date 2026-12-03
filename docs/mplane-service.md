@@ -428,8 +428,12 @@ carriers are not the adapter's, and a supervised session is ready.
 `ENERGY_SAVING` counts as ready so that a DU waiting on the O-RU still starts
 and its cells can be switched back on; switching them on sets the carriers
 ACTIVE again and records `ACTIVE`, or `CARRIERS_NOT_READY` when they do not
-reach READY. The
-outcome is the provisioner's view at the end of its cycle: a carrier the O-RU
+reach READY. When the same adapter has the CU-CP config, the first
+provisioning after an adapter start waits until that config has been read,
+so carriers held down for energy saving are not woken.
+
+`phase` and `carriers` are the outcome of the last provisioning cycle or
+energy-saving carrier switch, whichever came last: a carrier the O-RU
 deactivates later, or a sync loss, shows in the fault bridge's alarms, not
 here.
 
