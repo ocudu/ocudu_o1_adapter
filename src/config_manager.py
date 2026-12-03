@@ -506,8 +506,10 @@ class ConfigManager:
         """Switch off (toBeEnergySaving) or on every cell whose energySavingControl changed.
 
         A removed CESManagementFunction or energySavingControl counts as toBeNotEnergySaving.
-        carriers_off: every cell is to be off, so a switch-off also puts the O-RU carriers down.
+        carriers_off: every cell is to be off, so the O-RU carriers go down too, once every
+        switch-off here has succeeded.
         """
+        switched_off = []  # one result per switch-off attempted here
         for plmn, nci in old_cells.keys() | new_cells.keys():
             new_cell = new_cells.get((plmn, nci))
             to_energy_saving = (new_cell or {}).get("control") == "toBeEnergySaving"
@@ -523,6 +525,8 @@ class ConfigManager:
                 logging.warning(f"Energy saving: O-RU carriers not back, cell {cgi} stays off")
                 continue
             logging.info(f"Energy saving: {cmd} cell {cgi}")
+            if to_energy_saving:
+                switched_off.append(False)
             try:
                 if "error" in await self._ws.request({"cmd": cmd, "cgi": cgi}):
                     continue
@@ -534,15 +538,19 @@ class ConfigManager:
                 logging.warning(f"Energy saving: {cmd} cell {cgi} failed: {e!r}")
                 continue
             logging.info(f"Energy saving: cell {cgi} is {target[0]}/{target[1]}")
-            if to_energy_saving and carriers_off:
-                # The cell is off either way; a carrier failure raises the alarm.
-                await self._switch_ru_carriers(True)
+            if to_energy_saving:
+                switched_off[-1] = True
             await self._report_energy_saving(new_cell, (new_cell or old_cells[(plmn, nci)])["du_dn"], to_energy_saving)
+        # After the loop, so no cell is still up on sleeping carriers; the cells are off either
+        # way, a carrier failure raises the alarm.
+        if carriers_off and switched_off and all(switched_off):
+            await self._switch_ru_carriers(True)
 
     async def _reapply_energy_saving(self):
         """Switch the energy-saving cells off again on a new WS session: a restarted gNB brings them back up."""
         cells = extract_energy_saving_cells(self.last_config)
         carriers_off = all_cells_energy_saving(self.last_config)
+        relock = {}
         for (plmn, nci), cell in cells.items():
             if cell["control"] != "toBeEnergySaving":
                 continue
@@ -554,12 +562,16 @@ class ConfigManager:
                 )
             except (asyncio.TimeoutError, ConnectionError) as e:
                 logging.warning(f"Energy saving: cell {cgi} not back after reconnect: {e!r}")
+                # Its state is unknown, so the carriers stay as they are.
+                carriers_off = False
                 continue
             if status["admin_state"] != "locked":
-                await self._switch_energy_saving_cells({}, {(plmn, nci): cell}, carriers_off)
-            elif carriers_off:
-                # Only the adapter restarted: the cell is still off, keep its carriers down too.
-                await self._switch_ru_carriers(True)
+                relock[(plmn, nci)] = cell
+        if relock:
+            await self._switch_energy_saving_cells({}, relock, carriers_off)
+        elif carriers_off:
+            # Only the adapter restarted: every cell is still off, keep the carriers down too.
+            await self._switch_ru_carriers(True)
 
     async def _switch_ru_carriers(self, to_energy_saving):
         """Put the O-RU carriers to sleep (or INACTIVE) or back to ACTIVE, and wait for their state.
@@ -706,6 +718,9 @@ class ConfigManager:
 
         # Store config
         self.last_config = raw_config
+        if self.state.ru_carriers_held is None:
+            # First config since start: tell the waiting O-RU provisioner whether to hold the carriers.
+            self.state.ru_carriers_held = all_cells_energy_saving(raw_config)
 
         prev_active = active_job_ids(self.state.pm_jobs)
         self.state.pm_jobs = extract_perf_metric_jobs(raw_config)

@@ -417,13 +417,18 @@ outcome for the current connect cycle, `null` without
 | `SYNC_NOT_LOCKED` | provisioned, carriers left inactive: no sync-state LOCKED within `--ru_sync_timeout` |
 | `CARRIERS_NOT_READY` | activated, not every carrier READY in time |
 | `ACTIVE` | activated, every carrier READY |
+| `ENERGY_SAVING` | provisioned, carriers held down (SLEEP, or INACTIVE when the O-RU rejects SLEEP) while every cell is switched off for energy saving |
 | `REJECTED` | the O-RU rejected an edit or a strict read (rpc-error) |
 | `LOCK_DENIED` | another client held the datastore locked past the lock attempts; provisioning runs again in 30 s, in the same session |
 
 `sync_state` is the last sync-state the provisioner read and `carriers` the
 activation receipt. Ready means a SUPERVISED session and, when the adapter
-provisions the O-RU, an `ACTIVE` cycle; without `--ru_provision_config` the
-carriers are not the adapter's, and a supervised session is ready. The
+provisions the O-RU, an `ACTIVE` or `ENERGY_SAVING` cycle; without `--ru_provision_config` the
+carriers are not the adapter's, and a supervised session is ready.
+`ENERGY_SAVING` counts as ready so that a DU waiting on the O-RU still starts
+and its cells can be switched back on; switching them on sets the carriers
+ACTIVE again and records `ACTIVE`, or `CARRIERS_NOT_READY` when they do not
+reach READY. The
 outcome is the provisioner's view at the end of its cycle: a carrier the O-RU
 deactivates later, or a sync loss, shows in the fault bridge's alarms, not
 here.

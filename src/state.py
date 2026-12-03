@@ -44,7 +44,9 @@ class AppState:  # pylint: disable=too-many-instance-attributes
     restart_req = False  # a config change the gNB has not restarted for yet (/config-healthy NOK)
     config_written_at: Optional[float] = None  # when the gNB config file was last written (time.time())
     ws_connects = 0  # WS sessions opened so far; a new one may face a restarted gNB
-    ru_carriers_held = False  # O-RU carriers are down for energy saving: provisioning must not wake them
+    # O-RU carriers are down for energy saving: provisioning must not wake them. None until
+    # the first NETCONF config says, when that config decides it (see o1_adapter.orchestrator).
+    ru_carriers_held: Optional[bool] = False
     restart_requests = 0  # restarts asked for so far
     quit_for = None  # restart_requests when quit last went out, until the next WS session starts
 

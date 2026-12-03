@@ -411,6 +411,10 @@ async def orchestrator(args, alarm_mgr, ves_messages):
     # when managing an O-RU — see mplane_session.du_facing_loops_enabled.
     # pm_metrics.run_pusher is an independent queue consumer and stays.
     run_netconf_main, run_ws_handler = du_facing_loops_enabled(args.profile, ru_forwarder is not None)
+    if mplane_session and args.ru_provision and run_netconf_main:
+        # The first NETCONF config decides whether the carriers stay down for energy saving
+        # (ConfigManager.write_full_config); provisioning waits for it.
+        state.ru_carriers_held = None
 
     await asyncio.gather(
         (
