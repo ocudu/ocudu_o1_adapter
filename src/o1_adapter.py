@@ -707,8 +707,16 @@ if __name__ == "__main__":
         help="OAM IPv4 address",
     )
     parser.add_argument("--oam_port", type=int, help="SSH port the registration announces (default: --netconf_port)")
-    parser.add_argument("--source_name", default="ocududu", help="sourceName of the VES events; unique per adapter")
-    parser.add_argument("-r", "--registration", action="store_true", help="Send PNF registration on startup")
+    parser.add_argument(
+        "--source_name",
+        help="sourceName of the VES events; unique per adapter (default: the ManagedElement id)",
+    )
+    parser.add_argument(
+        "-r",
+        "--registration",
+        action="store_true",
+        help="Send PNF registration on startup, or on the first config read without --source_name",
+    )
 
     # File-based PM reporting
     parser.add_argument(
@@ -922,6 +930,8 @@ if __name__ == "__main__":
         )
     if cmd_args.registration and cmd_args.oam_ipv4_address == parser.get_default("oam_ipv4_address"):
         parser.error("--registration needs --oam_ipv4_address, the address the SMO reaches the NETCONF server at")
+    if cmd_args.registration and cmd_args.profile == "ru" and not cmd_args.source_name:
+        parser.error("--registration with --profile ru needs --source_name: the ru profile reads no ManagedElement")
     ves = VesMessages(
         host=cmd_args.ves_host,
         port=cmd_args.ves_port,

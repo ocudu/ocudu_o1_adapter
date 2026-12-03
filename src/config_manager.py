@@ -577,6 +577,11 @@ class ConfigManager:
             self._enqueue_ru_forward_update(raw_xml)
             return True
 
+        me_id = ((raw_config.get("data") or {}).get("ManagedElement") or {}).get("id")
+        if self._ves and me_id and me_id != self._ves.managed_element_id:
+            # off the event loop: the PNF registration it may send waits up to the VES POST timeout
+            asyncio.get_running_loop().run_in_executor(None, self._ves.set_managed_element_id, me_id)
+
         # Render config file
         try:
             content = render_yaml(raw_config, self._profile, self.template_filename)

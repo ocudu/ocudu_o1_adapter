@@ -10,6 +10,7 @@ messages to the VES (Virtual Event Streaming) collector.
 import datetime
 import json
 import socket
+from typing import Optional
 
 import requests
 from jinja2 import Environment, exceptions, FileSystemLoader
@@ -27,7 +28,8 @@ class VesMessages:  # pylint: disable=too-many-instance-attributes
         password (str): The password for authentication with the VES collector.
         oam_ipv4_address (str): The OAM IPv4 address.
         oam_port (int): The port of the NETCONF server the PNF registration announces.
-        source_name (str): The sourceName of the PNF registration, alarm and state change events.
+        source_name (str): The sourceName of the PNF registration, alarm and state change events. Without
+            one they are named after the ManagedElement id (set_managed_element_id), "ocududu" until it is known.
         verify (bool | str): requests' verify: True checks the collector's certificate against the
             system CA store, a path against that CA bundle, False not at all.
     """
@@ -62,7 +64,7 @@ class VesMessages:  # pylint: disable=too-many-instance-attributes
         password=None,
         oam_ipv4_address="11.22.33.44",
         oam_port=830,
-        source_name="ocududu",
+        source_name=None,
         logging=None,
         verify=True,
     ):
@@ -73,12 +75,41 @@ class VesMessages:  # pylint: disable=too-many-instance-attributes
 
         self.oam_ipv4_address = oam_ipv4_address
         self.oam_port = oam_port
-        self.source_name = source_name
+        self._source_name_pinned = bool(source_name)
+        self.source_name = source_name or "ocududu"
+        self.managed_element_id = None
+        # the NETCONF login of a requested registration, sent once the source name is known
+        self._registration: Optional[tuple[str, str]] = None
 
         self.sequence = 0
         self.logging = logging
 
+    def set_managed_element_id(self, me_id):
+        """
+        Names the events after the ManagedElement id, unless source_name pinned their name. Sends the
+        requested PNF registration under the new name, so the SMO mounts the node the events name.
+        """
+        if me_id == self.managed_element_id:
+            return
+        self.managed_element_id = me_id
+        if self._source_name_pinned:
+            return
+        self.source_name = me_id
+        if self._registration:
+            self._send_pnf_registration(*self._registration)
+
     def send_pnf_registration(self, netconf_username, netconf_password):
+        """
+        Requests the PNF registration: sends it now if the source name is known (pinned or the ManagedElement
+        id), else on the first set_managed_element_id.
+        """
+        self._registration = (netconf_username, netconf_password)
+        if self._source_name_pinned or self.managed_element_id is not None:
+            self._send_pnf_registration(netconf_username, netconf_password)
+        else:
+            self.logging.info("PNF registration waits for the ManagedElement id of the first config read")
+
+    def _send_pnf_registration(self, netconf_username, netconf_password):
         """
         Sends a PNF (Physical Network Function) registration message to the VES (Virtual Event Streaming) collector.
         The SMO mounts the NETCONF server at the OAM address and port with the given login, under the same source
@@ -150,10 +181,12 @@ class VesMessages:  # pylint: disable=too-many-instance-attributes
             self.logging.error(f"Template not found: {e}")
             return
 
+        node_id = self.managed_element_id or self.source_name
+        notification_type = "notifyClearedAlarm" if cleared else "notifyNewAlarm"
         msg = template.render(
             domain="stndDefined",
-            eventId="ManagedElement=ran1,GNBDUFunction=du1,NRCellDU=nrcelldu1",
-            nodeId="ran1",
+            eventId=f"ManagedElement={node_id}_{notification_type}_{self.sequence}",
+            nodeId=node_id,
             eventType="ocudu_Alarm",
             priority="High",
             nfNamingCode=self._NF_NAMING_CODE,
@@ -172,7 +205,7 @@ class VesMessages:  # pylint: disable=too-many-instance-attributes
             alarmType=reported_type or self._ALARM_TYPES.get(type_name, type_name),
             severity=severity,  # CRITICAL, MAJOR, MINOR, WARNING, INDETERMINATE, CLEARED
             notificationId=self.sequence,
-            notificationType="notifyClearedAlarm" if cleared else "notifyNewAlarm",
+            notificationType=notification_type,
             trendIndication=trend,  # NO_CHANGE, MORE_SEVERE, LESS_SEVERE
             probableCause=details.get("probable-cause") or probable_cause or alarm,
             specificProblem=details.get("specific-problem") or details.get("fault-text") or alarm,

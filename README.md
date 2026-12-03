@@ -124,15 +124,22 @@ negotiates them as `rsa-sha2-512`/`rsa-sha2-256`.
 
 ### Registering with an SMO
 
-`--registration` sends one `pnfRegistration` event to the VES collector at startup. The SMO
+`--registration` sends one `pnfRegistration` event to the VES collector. The SMO
 then mounts the NETCONF server at `--oam_ipv4_address` and `--oam_port` (default: `--netconf_port`)
 with the NETCONF login, password included. Set both to the address the SMO reaches the server at
 (`--registration` refuses to start without `--oam_ipv4_address`), which differs from the adapter's own when NAT or a Kubernetes NodePort sits in between. The
 registration always announces NETCONF over SSH with the password login, also with `--netconf_tls`
 (the TLS endpoint runs alongside SSH), so `--oam_port` is the SSH port, never the TLS one.
 
-The SMO files the alarms and state changes under the mounted node by their `sourceName`,
-`--source_name` (default: `ocududu`). Give each adapter registering with the same SMO its own name:
+The SMO files the events under the mounted node by their `sourceName`. Without `--source_name`, the
+registration, alarms and state changes are named after the ManagedElement id, like the PM and
+`notifyMOIAttributeValueChanges` events: the registration waits for the first config read, and events
+sent before it carry `ocududu`. If the ManagedElement id changes, the adapter registers again under
+the new id. `--profile ru` reads no ManagedElement, so `--registration` there needs `--source_name`.
+
+`--source_name` pins the name of the registration, alarms and state changes. Give each adapter
+registering with the same SMO its own name, e.g. in a split where all components share one
+ManagedElement id:
 
 ```
 $ python3 src/o1_adapter.py --registration --oam_ipv4_address 192.0.2.10 --oam_port 30830 --source_name du1
