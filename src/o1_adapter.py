@@ -678,14 +678,14 @@ if __name__ == "__main__":
     parser.add_argument(
         "--ves_username",
         type=str,
-        default="sample1",
-        help="VES username",
+        default=None,
+        help="VES username (required)",
     )
     parser.add_argument(
         "--ves_password",
         type=str,
-        default="sample1",
-        help="VES password",
+        default=None,
+        help="VES password (required, or --ves_password_file)",
     )
     parser.add_argument(
         "--ves_password_file",
@@ -916,6 +916,10 @@ if __name__ == "__main__":
 
     setup_peer_verification(parser, cmd_args)
 
+    if not cmd_args.ves_username or not cmd_args.ves_password:
+        parser.error(
+            "--ves_username and --ves_password (or --ves_password_file) are required: there is no default VES login"
+        )
     if cmd_args.registration and cmd_args.oam_ipv4_address == parser.get_default("oam_ipv4_address"):
         parser.error("--registration needs --oam_ipv4_address, the address the SMO reaches the NETCONF server at")
     ves = VesMessages(

@@ -91,6 +91,9 @@ from a file instead, such as a mounted Kubernetes Secret: `--netconf_password_fi
 not part of the password; giving both forms of one password, or a missing or
 empty file, is a usage error at startup.
 
+The VES collector login has no default: the adapter refuses to start without
+`--ves_username` and `--ves_password` (or `--ves_password_file`).
+
 ### Verifying the peers
 
 The adapter authenticates every peer by default and refuses to start when it has nothing to verify
