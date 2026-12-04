@@ -577,9 +577,10 @@ def extract_ssb_runtime_config(raw_config):
         # Extract cell-specific values from standard attributes
         try:
             new_du_cell["plmn"] = cell["attributes"]["pLMNInfoList"]["mcc"] + cell["attributes"]["pLMNInfoList"]["mnc"]
-            new_du_cell["nci"] = int(
-                raw_config["data"]["ManagedElement"]["GNBDUFunction"]["attributes"]["gNBId"]
-                + cell["attributes"]["cellLocalId"]
+            du_attrs = raw_config["data"]["ManagedElement"]["GNBDUFunction"]["attributes"]
+            # NCI = (gNBId << (36 - gNBIdLength)) | cellLocalId per 3GPP TS 38.300.
+            new_du_cell["nci"] = (int(du_attrs["gNBId"]) << (36 - int(du_attrs["gNBIdLength"]))) | int(
+                cell["attributes"]["cellLocalId"]
             )
         except KeyError as e:
             logging.warning(f"Couldn't extract PLMN and NCI from GNBDUFunction attributes: {e}")
