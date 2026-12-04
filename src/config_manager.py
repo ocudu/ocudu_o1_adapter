@@ -190,7 +190,10 @@ def build_template_context(raw_config, profile):
         expert_execution_config["threads"] = threads
     ofh_affinities = expert_execution_config.get("affinities", {}).get("ofh") or {}
     if "txrx_cpus" in ofh_affinities:
-        ofh_affinities["txrx_cpus"] = ensure_list(ofh_affinities["txrx_cpus"])
+        expert_execution_config["affinities"]["ofh"] = {
+            **ofh_affinities,
+            "txrx_cpus": ensure_list(ofh_affinities["txrx_cpus"]),
+        }
     # cell_affinities is keyed by NRCellDU id; the gNB takes one entry per cell in cell order.
     affinities_by_cell = {
         entry["cell"]: entry for entry in ensure_list(expert_execution_config.pop("cell_affinities", None))
