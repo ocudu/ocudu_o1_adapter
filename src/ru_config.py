@@ -193,7 +193,7 @@ class RuConfig:  # pylint: disable=too-many-public-methods,too-many-instance-att
         return False
 
     def _lock(self, target, description):
-        """Lock `target`, retrying a lock-denied lock LOCK_ATTEMPTS times, LOCK_RETRY_INTERVAL_S apart."""
+        """Lock `target` in LOCK_ATTEMPTS attempts, LOCK_RETRY_INTERVAL_S apart while it is lock-denied."""
         for attempt in range(1, LOCK_ATTEMPTS + 1):
             try:
                 self.netconf_manager.lock(target=target)
@@ -219,11 +219,13 @@ class RuConfig:  # pylint: disable=too-many-public-methods,too-many-instance-att
     def edit_config(self, xml_request, description="XML config"):
         """Push one edit-config to the O-RU (O-RAN WG4 M-plane specification, clauses 9.1.5 and 9.1.6).
 
-        The target datastore is locked first (see _lock). When the O-RU
-        advertises :candidate, the edit goes to candidate and is committed;
-        otherwise it goes to running, with rollback-on-error when advertised.
-        A failed edit or commit discards the candidate changes, and the lock
-        is released either way. A rejected RPC raises the ncclient RPCError
+        Running is locked first (see _lock). When the O-RU advertises
+        :candidate, candidate is locked next, the edit goes to candidate and
+        is committed; otherwise it goes to running, with rollback-on-error
+        when advertised. Both locks follow RFC 6241, Appendix E.1.1: a commit
+        fails with in-use while another client holds running. A failed edit
+        or commit discards the candidate changes, and the locks are released
+        in reverse order either way. A rejected RPC raises the ncclient RPCError
         after its rpc-errors are logged; connection, reply-timeout and
         transport failures are logged once and re-raised. A dry run only logs
         the payload. Not role-gated: the role check happens in
@@ -236,8 +238,22 @@ class RuConfig:  # pylint: disable=too-many-public-methods,too-many-instance-att
         capabilities = tuple(getattr(self.netconf_manager, "server_capabilities", None) or ())
         candidate = any(cap.startswith(f"{_CAPABILITY_PREFIX}candidate:") for cap in capabilities)
         rollback = any(cap.startswith(f"{_CAPABILITY_PREFIX}rollback-on-error:") for cap in capabilities)
+        locked = []
+        try:
+            for datastore in ("running", "candidate") if candidate else ("running",):
+                self._lock(datastore, description)
+                locked.append(datastore)
+            self._edit_locked(xml_request, description, candidate, rollback)
+        finally:
+            for datastore in reversed(locked):
+                try:
+                    self.netconf_manager.unlock(target=datastore)
+                except (rpc_ops.RPCError, *_FAILURES) as e:
+                    logging.error("Error unlocking %s after %s: %s", datastore, description, e)
+
+    def _edit_locked(self, xml_request, description, candidate, rollback):
+        """The edit-config (and commit) of edit_config, the datastores already locked."""
         target = "candidate" if candidate else "running"
-        self._lock(target, description)
         try:
             self.netconf_manager.edit_config(
                 config=xml_request,
@@ -267,11 +283,6 @@ class RuConfig:  # pylint: disable=too-many-public-methods,too-many-instance-att
                 except (rpc_ops.RPCError, *_FAILURES) as discard_error:
                     logging.error("Error discarding the candidate changes of %s: %s", description, discard_error)
             raise
-        finally:
-            try:
-                self.netconf_manager.unlock(target=target)
-            except (rpc_ops.RPCError, *_FAILURES) as e:
-                logging.error("Error unlocking %s after %s: %s", target, description, e)
 
     def set_full_config(self, config_dict, skip_activation=False):
         """Set the complete configuration for the radio unit.

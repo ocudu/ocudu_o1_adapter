@@ -418,6 +418,7 @@ outcome for the current connect cycle, `null` without
 | `CARRIERS_NOT_READY` | activated, not every carrier READY in time |
 | `ACTIVE` | activated, every carrier READY |
 | `REJECTED` | the O-RU rejected an edit or a strict read (rpc-error) |
+| `LOCK_DENIED` | another client held the datastore locked past the lock attempts; provisioning runs again in 30 s, in the same session |
 
 `sync_state` is the last sync-state the provisioner read and `carriers` the
 activation receipt. Ready means a SUPERVISED session and, when the adapter

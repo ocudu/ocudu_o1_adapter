@@ -67,7 +67,7 @@ from ofh_config_builder import (
     normalize_endpoint_entries,
     validate_switching_points,
 )
-from xml_utils import ensure_list
+from xml_utils import ensure_list, lock_contended, LOCK_DENIED_RETRY_S
 
 # ru_provision phases. A transport failure leaves PROVISIONING standing: the
 # session recycles and the next connect cycle starts over.
@@ -79,6 +79,7 @@ PHASE_SYNC_NOT_LOCKED = "SYNC_NOT_LOCKED"  # provisioned, carriers left inactive
 PHASE_CARRIERS_NOT_READY = "CARRIERS_NOT_READY"  # activated, not every carrier READY in time
 PHASE_ACTIVE = "ACTIVE"  # activated, every carrier READY
 PHASE_REJECTED = "REJECTED"  # the O-RU rejected an edit or a strict read (rpc-error)
+PHASE_LOCK_DENIED = "LOCK_DENIED"  # another client held the datastore locked; retried in this cycle
 
 
 def ru_status(session_state, ru_provision, provisioning, ru_info=None):
@@ -167,7 +168,10 @@ class RuProvisioner:  # pylint: disable=too-few-public-methods,too-many-instance
         the O-RU refuses) and does NOT recycle — the reconnect would re-push
         the identical config and re-fail forever, starving supervision. It is
         logged loudly and the session is left supervised; the next connect
-        cycle re-provisions.
+        cycle re-provisions. A datastore another client still holds locked
+        after edit_config's lock attempts is not a rejection: the phase is
+        LOCK_DENIED and LOCK_DENIED_RETRY_S is returned, so the session
+        provisions again after that wait (see register_cycle_handler).
         """
         self._last_sync_state = None
         self._record(PHASE_PROVISIONING)
@@ -175,7 +179,7 @@ class RuProvisioner:  # pylint: disable=too-few-public-methods,too-many-instance
             config = self._resolve_interface(ru_config)
             if config is None:
                 self._record(PHASE_INTERFACE_PENDING)
-                return
+                return None
             ru_config.set_full_config(config, skip_activation=True)
             if self._activation_state() != "ACTIVE":
                 # the carriers are deliberately left down: no sync
@@ -183,13 +187,13 @@ class RuProvisioner:  # pylint: disable=too-few-public-methods,too-many-instance
                 ru_config.activate_full_config(config)
                 logging.info("O-RU provisioned; carriers written INACTIVE by configuration")
                 self._record(PHASE_INACTIVE)
-                return
+                return None
             if not self._wait_for_sync_locked(ru_config):
                 logging.warning(
                     "O-RU not sync-LOCKED within %ss; provisioned but carriers left inactive", self.sync_timeout_s
                 )
                 self._record(PHASE_SYNC_NOT_LOCKED)
-                return
+                return None
             if self.app_state is not None:
                 # an O-RU corrects restart-datetime once synchronized (o-ran-operations, revision 2026-07-02)
                 store_ru_info(self.app_state, ru_config)
@@ -205,6 +209,12 @@ class RuProvisioner:  # pylint: disable=too-few-public-methods,too-many-instance
                 )
                 self._record(PHASE_CARRIERS_NOT_READY, states)
         except rpc_ops.RPCError as err:
+            if lock_contended(err):
+                logging.warning(
+                    "Another client holds the O-RU datastore locked; provisioning again in %.0f s", LOCK_DENIED_RETRY_S
+                )
+                self._record(PHASE_LOCK_DENIED)
+                return LOCK_DENIED_RETRY_S
             # edit_config already logged the per-node NETCONF error detail; do
             # not re-raise — recycling on a rejected edit is a guaranteed
             # infinite loop that takes the whole M-plane session down with it.
@@ -215,6 +225,7 @@ class RuProvisioner:  # pylint: disable=too-few-public-methods,too-many-instance
                 err,
             )
             self._record(PHASE_REJECTED)
+        return None
 
     def _resolve_interface(self, ru_config):
         """The config to push this cycle, its processing element bound to the VLAN interface.

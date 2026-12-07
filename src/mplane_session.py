@@ -71,7 +71,7 @@ import xml.etree.ElementTree as ET
 from contextlib import suppress
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Callable, List, Optional, Set
+from typing import Any, Callable, List, Optional, Set, Tuple
 
 from ncclient import manager, NCClientError
 from ncclient.operations import rpc as rpc_ops
@@ -176,7 +176,9 @@ class MplaneSession:  # pylint: disable=too-many-instance-attributes
             "callhome_accepts": 0,
         }
         self._notification_handlers: List[Callable[[str], None]] = []
-        self._cycle_handlers: List[Callable[[RuConfig], None]] = []
+        self._cycle_handlers: List[Callable[[RuConfig], Optional[float]]] = []
+        # (monotonic due time, handler) of the handlers that asked to run again this cycle
+        self._handler_retries: List[Tuple[float, Callable[[RuConfig], Optional[float]]]] = []
         self._connection_alarm_active = False
         self._supervision_alarm_active = False
         # Log throttling: consecutive failed connects in the current outage,
@@ -207,7 +209,9 @@ class MplaneSession:  # pylint: disable=too-many-instance-attributes
         extension seam for consumers that must reconcile state notifications
         alone cannot replay after a reconnect. NCClientError/OSError propagate
         and recycle the session; any other handler exception is logged and
-        isolated.
+        isolated. A handler that returns a number of seconds runs again after
+        that wait, within the same connect cycle (the provisioner does when
+        another client holds the O-RU datastore locked).
         """
         self._cycle_handlers.append(handler)
 
@@ -236,6 +240,7 @@ class MplaneSession:  # pylint: disable=too-many-instance-attributes
             self._connect_failures = 0
             self._last_connect_error = None
             self._cycle_warnings.clear()
+            self._handler_retries.clear()
             self.stats["connect_cycles"] += 1
             # o-ran-supervision timers are per session, held by the session
             # that subscribed — watchdog resets must be dispatched there
@@ -295,7 +300,7 @@ class MplaneSession:  # pylint: disable=too-many-instance-attributes
         """
         return max(0.05, min(interval / 2, cls._COMMAND_SESSION_REAP_S - 30.0))
 
-    async def _listen(self, ru_config, stop_event, deadline=None):
+    async def _listen(self, ru_config, stop_event, deadline=None):  # pylint: disable=too-many-branches
         """Consume the notification stream until stop, starvation-death or session loss.
 
         The starvation deadline tracks the last supervision-notification (or
@@ -323,6 +328,9 @@ class MplaneSession:  # pylint: disable=too-many-instance-attributes
                 logging.warning("RU M-plane session dropped")
                 return
             next_keepalive = await self._keepalive_command_session(ru_config, next_keepalive, keepalive_period)
+            deadline = await self._run_due_handler_retries(ru_config, deadline)
+            if deadline is None:
+                return
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 # a notification may already be queued (e.g. a long cycle
@@ -339,7 +347,9 @@ class MplaneSession:  # pylint: disable=too-many-instance-attributes
                 notification = await asyncio.to_thread(
                     self.notification_session.take_notification,
                     block=True,
-                    timeout=min(remaining, self.poll_cap, max(0.01, next_keepalive - time.monotonic())),
+                    timeout=min(
+                        remaining, self.poll_cap, max(0.01, self._next_wakeup(next_keepalive) - time.monotonic())
+                    ),
                 )
                 if notification is None:
                     continue
@@ -680,17 +690,45 @@ class MplaneSession:  # pylint: disable=too-many-instance-attributes
                     if name and state:
                         logging.info("O-RU carrier state change: %s -> %s", name, state)
 
-    def _run_cycle_handlers(self, ru_config):
-        """Run the cycle handlers; session-level failures propagate, bugs don't."""
-        for handler in self._cycle_handlers:
+    def _run_cycle_handlers(self, ru_config, handlers):
+        """Run the handlers; session-level failures propagate, bugs don't. A
+        returned number of seconds schedules the handler again (see
+        register_cycle_handler)."""
+        for handler in handlers:
             try:
-                handler(ru_config)
+                retry_s = handler(ru_config)
             except (NCClientError, OSError):
                 raise
             except Exception:  # pylint: disable=broad-exception-caught
                 logging.exception("RU cycle handler failed")
+                continue
+            if isinstance(retry_s, (int, float)) and not isinstance(retry_s, bool):
+                self._handler_retries.append((time.monotonic() + retry_s, handler))
 
-    async def _run_cycle_handlers_fed(self, ru_config):
+    async def _run_due_handler_retries(self, ru_config, deadline):
+        """Run the scheduled handlers whose wait is over, feeding the watchdog meanwhile.
+
+        Returns the starvation deadline: unchanged when none was due, derived
+        from a fresh watchdog reset after they ran, None when the O-RU stopped
+        answering the resets.
+        """
+        now = time.monotonic()
+        due = [handler for at, handler in self._handler_retries if at <= now]
+        if not due:
+            return deadline
+        self._handler_retries = [(at, handler) for at, handler in self._handler_retries if at > now]
+        if not await self._run_cycle_handlers_fed(ru_config, due):
+            return None
+        fed, next_deadline, _ = await self._reset_watchdog(ru_config)
+        if not fed:
+            return None
+        return next_deadline if next_deadline is not None else time.monotonic() + self.interval + self.guard
+
+    def _next_wakeup(self, next_keepalive):
+        """The earlier of the next keepalive and the next scheduled handler."""
+        return min([next_keepalive, *(at for at, _ in self._handler_retries)])
+
+    async def _run_cycle_handlers_fed(self, ru_config, handlers=None):
         """Run the cycle handlers on a worker thread, feeding the watchdog meanwhile.
 
         A handler may lawfully outlast the supervision budget (a cold-boot PTP
@@ -705,18 +743,19 @@ class MplaneSession:  # pylint: disable=too-many-instance-attributes
         same way) and False is returned so the cycle recycles. Handler
         exceptions propagate as from _run_cycle_handlers.
         """
-        if not self._cycle_handlers:
+        handlers = self._cycle_handlers if handlers is None else handlers
+        if not handlers:
             return True
-        handlers = asyncio.ensure_future(asyncio.to_thread(self._run_cycle_handlers, ru_config))
+        running = asyncio.ensure_future(asyncio.to_thread(self._run_cycle_handlers, ru_config, handlers))
         period = max(0.05, self.interval / 2)
         fed = True
         while True:
-            done, _ = await asyncio.wait({handlers}, timeout=period)
+            done, _ = await asyncio.wait({running}, timeout=period)
             if done:
                 break
             if fed:
                 fed, _, _ = await self._reset_watchdog(ru_config)
-        await handlers
+        await running
         return fed
 
     def _enter_supervised(self):

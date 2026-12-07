@@ -52,12 +52,16 @@ ones):
 
 Every edit-config follows O-RAN WG4 M-plane specification clauses 9.1.5 and
 9.1.6, so it does not collide with the SMO, which edits the same O-RU in a
-hybrid deployment. The adapter locks the target datastore first, and retries a
-`lock-denied` lock 5 times, 2 s apart. When the O-RU advertises `:candidate`,
-the adapter edits candidate and commits it, and a failed edit or commit
-discards the candidate changes. Otherwise it edits running, with
-`rollback-on-error` when the O-RU advertises it. The lock is released in both
-cases.
+hybrid deployment. The adapter locks running first. When the O-RU advertises
+`:candidate`, it also locks candidate, edits candidate and commits it, and a
+failed edit or commit discards the candidate changes. Locking running as well
+follows RFC 6241, Appendix E.1.1: a commit fails with `in-use` while another
+client holds running. Otherwise the adapter edits running, with
+`rollback-on-error` when the O-RU advertises it. The locks are released in
+reverse order in both cases. A `lock-denied` lock gets 5 attempts, 2 s apart.
+When another client still holds the lock after them, provisioning and the
+measurement configuration run again 30 s later in the same session, and
+`/ru/status` reports `LOCK_DENIED` meanwhile.
 
 The eAxC layout is data, not code: `dl_port_id` / `ul_port_id` /
 `prach_port_id` lists select the eAxC assignment and drive endpoint, carrier,

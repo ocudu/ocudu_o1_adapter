@@ -48,7 +48,7 @@ import xml.etree.ElementTree as ET
 
 from ncclient.operations import rpc as rpc_ops
 
-from xml_utils import ensure_list
+from xml_utils import ensure_list, lock_contended, LOCK_DENIED_RETRY_S
 
 _PM_NS = "{urn:o-ran:performance-management:1.0}"
 _PM_MODULE = "o-ran-performance-management"
@@ -268,11 +268,13 @@ class RuPmBridge:
     def on_cycle(self, ru_config):
         """Start of a connect cycle: log the stream afresh; configure the O-RU when enabled.
 
-        Suitable for MplaneSession.register_cycle_handler.
+        Suitable for MplaneSession.register_cycle_handler: returns
+        configure's retry wait.
         """
         self._streaming = False
         if self.configure_enabled:
-            self.configure(ru_config)
+            return self.configure(ru_config)
+        return None
 
     def configure(self, ru_config):
         """Configure and activate the O-RU's measurement objects once per cycle.
@@ -288,30 +290,40 @@ class RuPmBridge:
         requested as such from the next cycle on. The edits run without a
         watchdog feed: at most two per retry round, each bounded by the RPC
         timeout.
-        What is requested comes from requested_pm_config.
+        What is requested comes from requested_pm_config. An edit another
+        client's datastore lock blocks returns LOCK_DENIED_RETRY_S, for the
+        session to run the cycle handler again after that wait.
         """
         try:
             advertised = ru_config.get_module_capabilities_map(strict=True)
         except rpc_ops.RPCError as err:
             logging.warning("O-RU rejected the yang-library read; measurement configuration skipped: %s", err)
-            return
+            return None
         if _PM_MODULE not in advertised:
             logging.info(
                 "O-RU does not advertise %s in its yang-library; measurement configuration skipped", _PM_MODULE
             )
-            return
+            return None
         pm_config = requested_pm_config(ru_config, self.pm_config)
         if pm_config is SKIP:
-            return
+            return None
         try:
             active = ru_config.configure_perf_measurement(pm_config)
         except rpc_ops.RPCError as err:
-            logging.warning("O-RU rejected the measurement configuration: %s", err)
-            return
+            contended = lock_contended(err)
+            if contended:
+                logging.warning(
+                    "Another client holds the O-RU datastore locked; configuring measurements again in %.0f s",
+                    LOCK_DENIED_RETRY_S,
+                )
+            else:
+                logging.warning("O-RU rejected the measurement configuration: %s", err)
+            return LOCK_DENIED_RETRY_S if contended else None
         if not active:
-            return
+            return None
         requested = {key: list((pm_config or {}).get(key) or ()) for key in _REQUESTED_GROUPS.values()}
         converged = {key: active.get(key, []) for key in _REQUESTED_GROUPS.values()}
         if converged != requested:
             self.pm_config = {**(self.pm_config or {}), **converged}
             logging.info("Measurement objects converged on %s; later cycles request exactly these", active)
+        return None

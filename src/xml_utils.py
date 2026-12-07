@@ -79,6 +79,19 @@ def extract_bad_element(rpc_error_info):
     return None
 
 
+# rpc-error tags of a datastore another client holds locked: lock-denied
+# answers a lock, in-use an edit or commit (RFC 6241, clauses 7.5 and 8.3.4.1)
+_LOCK_CONTENTION_TAGS = ("lock-denied", "in-use")
+# Wait before a cycle handler whose edit met such a lock runs again in the same
+# connect cycle (O-RAN WG4 M-plane specification, clause 9.1.5: wait and re-attempt)
+LOCK_DENIED_RETRY_S = 30.0
+
+
+def lock_contended(err):
+    """True when the rpc-error says another client holds the datastore locked."""
+    return any(getattr(e, "tag", None) in _LOCK_CONTENTION_TAGS for e in (getattr(err, "errors", None) or [err]))
+
+
 def describe_rpc_errors(exc) -> List[str]:
     """Human-readable lines for an RPCError, including aggregate errors.
 
