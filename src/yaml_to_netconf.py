@@ -109,7 +109,7 @@ _IDENTITY_KEYS = {
 # Top-level YAML sections this module knows how to invert; anything else is reported and left alone.
 _HANDLED_SECTIONS = (
     ("cells", "ru_ofh", "cell_cfg", "cu_cp", "cu_up", "log", "pcap", "metrics", "f1ap", "f1u", "e2", "test_mode")
-    + ("expert_execution",)
+    + ("expert_execution", "qos", "srbs")
     + tuple(_FLAT_SECTIONS)
     + tuple(_IDENTITY_KEYS)
 )
@@ -638,8 +638,55 @@ def _overlay_expert_execution(managed_element, expert_execution, written):
     _merge(ext["ocudu_expert_execution_extensions"], "lower_phy", lower_phy, written)
 
 
+# qos subsection -> the functions that model it, first present wins (qos-extensions.yang). The CU-CP's rlc
+# exists only without a DU (YANG 'when'), so rlc goes to the CU-CP only when the scaffold has no DU.
+_QOS_OWNERS = {
+    "rlc": ("GNBDUFunction", "GNBCUCPFunction"),
+    "f1u_du": ("GNBDUFunction",),
+    "mac": ("GNBDUFunction",),
+    "pdcp": ("GNBCUCPFunction",),
+    "f1u_cu_up": ("GNBCUUPFunction",),
+}
+
+
+def _overlay_qos(managed_element, qos, written):
+    """Split each qos entry into the per-function qos lists, the inverse of the merge by five_qi in
+    build_template_context: every subsection goes to the function in _QOS_OWNERS that the scaffold has."""
+    entries: Dict[str, list] = {func_key: [] for func_key, _ in _FUNCTION_EXTENSIONS}
+    for entry in _ensure_list(qos):
+        split: Dict[str, dict] = {}
+        for key, value in entry.items():
+            if key == "five_qi":
+                continue
+            owner = next((f for f in _QOS_OWNERS.get(key, ()) if f in managed_element), None)
+            if owner is None:
+                logging.warning("Ignoring qos.%s: the scaffold has no function that models it", key)
+                continue
+            split.setdefault(owner, {"five_qi": entry["five_qi"]})[key] = value
+        for func_key, part in split.items():
+            entries[func_key].append(part)
+    for func_key, ext_key in _FUNCTION_EXTENSIONS:
+        if not entries[func_key]:
+            continue
+        ext = (managed_element.get(func_key) or {}).get(ext_key)
+        if not isinstance(ext, dict):
+            logging.warning("Scaffold %s has no extension container; dropping its qos entries", func_key)
+            continue
+        _merge(ext, "qos", entries[func_key], written)
+
+
+def _overlay_srbs(managed_element, srbs, written):
+    """Overlay the srbs list onto the DU, the only function that models it."""
+    ext = (managed_element.get("GNBDUFunction") or {}).get("ocudu_gnbdufunction_extensions")
+    if not isinstance(ext, dict):
+        logging.warning("Scaffold has no GNBDUFunction extension container; dropping srbs")
+        return
+    _merge(ext, "srbs", _ensure_list(srbs), written)
+
+
 def _overlay_common_sections(managed_element, yaml_cfg, written):
-    """Overlay the test_mode, log, pcap, metrics and expert_execution blocks; returns the ones the YAML carries."""
+    """Overlay the test_mode, log, pcap, metrics, expert_execution, qos and srbs blocks; returns the ones the YAML
+    carries."""
     overlaid = []
     for section, overlay_section in (
         ("test_mode", _overlay_test_mode),
@@ -647,6 +694,8 @@ def _overlay_common_sections(managed_element, yaml_cfg, written):
         ("pcap", _overlay_pcap),
         ("metrics", _overlay_metrics),
         ("expert_execution", _overlay_expert_execution),
+        ("qos", _overlay_qos),
+        ("srbs", _overlay_srbs),
     ):
         if yaml_cfg.get(section):
             overlay_section(managed_element, yaml_cfg[section], written)
