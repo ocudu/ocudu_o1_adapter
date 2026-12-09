@@ -339,6 +339,8 @@ def load_ru_provisioning(arg_parser, args):
         arg_parser.error("--ru_sync_timeout must be >= 0 seconds (0 reads the sync state once and never waits)")
     if args.ru_interface_timeout < 0:
         arg_parser.error("--ru_interface_timeout must be >= 0 seconds (0 reads the interfaces once and never waits)")
+    if args.ru_config_wait_timeout < 0:
+        arg_parser.error("--ru_config_wait_timeout must be >= 0 seconds (0 never waits)")
     config = None
     try:
         config = load_provision_config(args.ru_provision_config, yaml.safe_load)
@@ -386,6 +388,7 @@ async def orchestrator(args, alarm_mgr, ves_messages):
                 args.ru_provision,
                 sync_timeout_s=args.ru_sync_timeout,
                 interface_timeout_s=args.ru_interface_timeout,
+                config_wait_timeout_s=args.ru_config_wait_timeout,
                 app_state=state,
             )
             mplane_session.register_cycle_handler(provisioner.provision)
@@ -598,6 +601,15 @@ if __name__ == "__main__":
         help=(
             "Seconds to wait, as hybrid-odu, for the management plane's VLAN interface before deferring "
             "provisioning to the next connect cycle (0 = read once)"
+        ),
+    )
+    parser.add_argument(
+        "--ru_config_wait_timeout",
+        type=int,
+        default=60,
+        help=(
+            "Seconds the first provisioning after start waits for the NETCONF config, which says whether the "
+            "carriers stay down for energy saving, before provisioning without it (0 = never wait)"
         ),
     )
     # the validated profile dict, attached after parsing (load_ru_provisioning)

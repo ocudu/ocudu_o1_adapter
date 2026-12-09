@@ -430,7 +430,10 @@ and its cells can be switched back on; switching them on sets the carriers
 ACTIVE again and records `ACTIVE`, or `CARRIERS_NOT_READY` when they do not
 reach READY. When the same adapter has the CU-CP config, the first
 provisioning after an adapter start waits until that config has been read,
-so carriers held down for energy saving are not woken.
+so carriers held down for energy saving are not woken. The wait is bounded by
+`--ru_config_wait_timeout`, so a serving cell is not left without carriers
+while the NETCONF server is unreachable; carriers woken after the timeout go
+back down once the config arrives and every cell is still energy saving.
 
 `phase` and `carriers` are the outcome of the last provisioning cycle or
 energy-saving carrier switch, whichever came last: a carrier the O-RU
@@ -455,7 +458,7 @@ python3 src/o1_adapter.py --profile ru --ru_supervise \
     --ru_netconf_host <ru> --ru_netconf_port 830 \
     --ru_netconf_username <user> --ru_netconf_password_file <file> \
     [--ru_known_hosts <file> | --ru_no_hostkey_verify] \
-    [--ru_provision_config ru.yaml --ru_sync_timeout 300 --ru_interface_timeout 300] [--ru_role hybrid-odu] [--ru_pm] \
+    [--ru_provision_config ru.yaml --ru_sync_timeout 300 --ru_interface_timeout 300 --ru_config_wait_timeout 60] [--ru_role hybrid-odu] [--ru_pm] \
     [--ru_callhome --ru_callhome_bind 0.0.0.0 --ru_callhome_port 4334] \
     [--ru_supervision_interval 60 --ru_supervision_guard 10] [--rpc_log FILE]
 ```
@@ -478,6 +481,7 @@ runs alongside those loops.
 | `--ru_provision_config` | none | full-config YAML applied on every connect cycle (requires `--ru_supervise`, refused with `--ru_forward`; validated at startup) |
 | `--ru_sync_timeout` | 300 | seconds to wait for sync-state LOCKED before leaving the carriers inactive (0 = read once) |
 | `--ru_interface_timeout` | 300 | seconds to wait, as `hybrid-odu`, for the management plane's VLAN interface before deferring provisioning to the next connect cycle (0 = read once) |
+| `--ru_config_wait_timeout` | 60 | seconds the first provisioning after start waits for the CU-CP NETCONF config (whether the carriers stay down for energy saving) before provisioning without it (0 = never wait) |
 | `--ru_role` | sudo | account role the session's client acts as (`sudo` or `hybrid-odu`, Table 6.5-1); requires `--ru_supervise`; `hybrid-odu` is refused with `--ru_forward`, whose writes are `sudo` |
 | `--ru_pm` | off | configure and activate the O-RU's measurement objects on every connect cycle (requires `--ru_supervise`; the results stream regardless) |
 | `--ru_datastore` | running | O-RU datastore to read the configuration from; edits always follow the locking rules in [mplane-client.md](mplane-client.md#provisioning) |

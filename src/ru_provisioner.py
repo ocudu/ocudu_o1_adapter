@@ -139,6 +139,7 @@ class RuProvisioner:  # pylint: disable=too-few-public-methods,too-many-instance
         *,
         carrier_ready_timeout_s=120,
         interface_timeout_s=300,
+        config_wait_timeout_s=60,
         app_state=None,
     ):
         self.provision_config = provision_config
@@ -146,6 +147,8 @@ class RuProvisioner:  # pylint: disable=too-few-public-methods,too-many-instance
         self.sync_poll_s = sync_poll_s
         self.carrier_ready_timeout_s = carrier_ready_timeout_s
         self.interface_timeout_s = interface_timeout_s
+        self.config_wait_timeout_s = config_wait_timeout_s
+        self._config_wait_until = None  # set on the first cycle: the wait for the NETCONF config runs once
         # where each cycle's outcome is recorded (AppState.ru_provision); None records nothing
         self.app_state = app_state
         self._last_sync_state = None
@@ -179,13 +182,23 @@ class RuProvisioner:  # pylint: disable=too-few-public-methods,too-many-instance
         self._last_sync_state = None
         self._record(PHASE_PROVISIONING)
         try:
-            if self.app_state is not None and self.app_state.ru_carriers_held is None:
-                logging.info("Waiting for the NETCONF config before provisioning: the cells may be energy saving")
+            if self._config_wait_until is None:
+                self._config_wait_until = time.monotonic() + self.config_wait_timeout_s
+                if self.app_state is not None and self.app_state.ru_carriers_held is None:
+                    logging.info("Waiting for the NETCONF config before provisioning: the cells may be energy saving")
             while self.app_state is not None and self.app_state.ru_carriers_held is None:
                 # Adapter start: until the energy-saving state is read, provisioning could wake carriers
                 # that are down for it. The session feeds supervision meanwhile; a dead one recycles.
                 if not ru_config.netconf_manager.connected:
                     raise ConnectionError("M-plane session closed while waiting for the NETCONF config")
+                if time.monotonic() >= self._config_wait_until:
+                    # A serving cell must not stay without carriers for the whole outage. Carriers woken
+                    # here go back down once the config arrives (ConfigManager._reapply_energy_saving).
+                    logging.warning(
+                        "No NETCONF config within %ss; provisioning without the energy-saving state",
+                        self.config_wait_timeout_s,
+                    )
+                    break
                 time.sleep(1)
             held = self.app_state is not None and bool(self.app_state.ru_carriers_held)
             carriers = [carrier for _, carrier in ru_config.get_array_carriers(strict=True)] if held else []
