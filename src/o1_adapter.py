@@ -256,7 +256,7 @@ async def _run_ws_session(ws, state: AppState, pm_metrics: PmMetrics):
                 resolve_ws_reply(state.ws_replies, msg)
                 await pm_metrics.handle_ws_message(msg)
         except websockets.exceptions.ConnectionClosed:
-            return
+            pass
 
     async def keepalive():
         while True:
