@@ -163,7 +163,7 @@ class RuProvisioner:  # pylint: disable=too-few-public-methods,too-many-instance
             "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
 
-    def provision(self, ru_config):  # pylint: disable=too-many-branches
+    def provision(self, ru_config):  # pylint: disable=too-many-branches,too-many-return-statements,too-many-statements
         """Provision the O-RU, activating carriers only once sync is LOCKED.
 
         Suitable for MplaneSession.register_cycle_handler (registered right
@@ -211,7 +211,7 @@ class RuProvisioner:  # pylint: disable=too-few-public-methods,too-many-instance
                     ru_config.set_array_carriers_active("INACTIVE")
                 logging.info("O-RU carriers held down for energy saving; provisioning skipped")
                 self._record(PHASE_ENERGY_SAVING, ru_config.get_array_carriers_state(strict=True))
-                return
+                return None
             config = self._resolve_interface(ru_config)
             if config is None:
                 self._record(PHASE_INTERFACE_PENDING)
@@ -220,7 +220,7 @@ class RuProvisioner:  # pylint: disable=too-few-public-methods,too-many-instance
             if held:
                 logging.info("O-RU provisioned; carriers left inactive for energy saving")
                 self._record(PHASE_ENERGY_SAVING)
-                return
+                return None
             if self._activation_state() != "ACTIVE":
                 # the carriers are deliberately left down: no sync
                 # precondition, no receipt to wait for
