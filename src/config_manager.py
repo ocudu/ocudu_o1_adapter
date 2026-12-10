@@ -46,7 +46,7 @@ from remote_commands import WsRemoteCommands
 from ru_forwarder import forward_nodes_filter
 from ru_provisioner import PHASE_ACTIVE, PHASE_CARRIERS_NOT_READY, PHASE_ENERGY_SAVING
 from state import AppState
-from xml_utils import ensure_list
+from xml_utils import ensure_list, lock_contended
 
 # take_notification() blocks off the event loop and returns the instant ncclient
 # queues a server-pushed <notification>, so config changes are handled event-driven
@@ -657,7 +657,10 @@ class ConfigManager:
                 try:
                     # a sleeping carrier keeps READY (o-ran-uplane-conf)
                     sent, target = ru_config.set_array_carriers_active("SLEEP"), "READY"
-                except ncclient.operations.RPCError:
+                except ncclient.operations.RPCError as err:
+                    if lock_contended(err):
+                        # SLEEP was never tried; failing the switch-off retries it
+                        raise
                     logging.info("Energy saving: O-RU rejected SLEEP, deactivating the carriers instead")
                     sent, target = ru_config.set_array_carriers_active("INACTIVE"), "DISABLED"
         if not sent:
