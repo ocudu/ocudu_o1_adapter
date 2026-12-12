@@ -6,7 +6,7 @@
 
 import asyncio
 from dataclasses import dataclass, field
-from typing import Any, Deque, Dict, Optional, Tuple
+from typing import Any, Deque, Dict, Optional, Set, Tuple
 
 
 @dataclass()
@@ -51,6 +51,10 @@ class AppState:  # pylint: disable=too-many-instance-attributes
     # switch, kept across NETCONF reconnects; and a carrier switch-off that failed while every cell is off.
     energy_saving_retry: Dict[Tuple[str, int], Dict[str, Any]] = field(default_factory=dict)
     ru_carriers_off_retry = False
+    # A cell is not in the admin_state or cell_barred its NRCellCU asks for yet (ConfigManager.run retries).
+    cell_state_retry = False
+    # The (plmn, nci) of the cells that lost ocudu_nrcellcu_extensions and are not unlocked and unbarred yet.
+    cell_state_released: Set[Tuple[str, int]] = field(default_factory=set)
     restart_requests = 0  # restarts asked for so far
     quit_for = None  # restart_requests when quit last went out, until the next WS session starts
 

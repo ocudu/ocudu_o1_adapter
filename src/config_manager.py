@@ -31,6 +31,7 @@ from netconf_to_yaml import (
     active_job_ids,
     all_cells_energy_saving,
     extract_cell_config,
+    extract_cell_states,
     extract_cells_config,
     extract_cucp_config,
     extract_cuup_config,
@@ -61,7 +62,7 @@ MANAGED_ELEMENT_NODE = '<ManagedElement xmlns="urn:3gpp:sa5:_3gpp-common-managed
 YANG_LIBRARY_NS = "urn:ietf:params:xml:ns:yang:ietf-yang-library"
 
 
-# pylint: disable=too-many-instance-attributes,logging-fstring-interpolation,too-many-arguments,too-many-positional-arguments
+# pylint: disable=too-many-instance-attributes,logging-fstring-interpolation,too-many-arguments,too-many-positional-arguments,too-many-lines
 
 
 def build_template_context(raw_config, profile):
@@ -290,7 +291,13 @@ class ConfigManager:
         template_filename (str): The filename of the template used for rendering the configuration file.
     """
 
-    _RUNTIME_UPDATABLE_PARAMS = ["ssb_block_power_dbm", "RRMPolicyRatio", "PerfMetricJob", "CESManagementFunction"]
+    _RUNTIME_UPDATABLE_PARAMS = [
+        "ssb_block_power_dbm",
+        "RRMPolicyRatio",
+        "PerfMetricJob",
+        "CESManagementFunction",
+        "ocudu_nrcellcu_extensions",
+    ]
     # Datastore nodes of the SIB2/3/4 and mobility config, which a running gNB takes over sib_update and the
     # mobility_* commands (live_update); the rendered config decides which commands, or a restart.
     _LIVE_MARKERS = [
@@ -307,6 +314,7 @@ class ConfigManager:
     _RESTART_WAIT = 60  # seconds a change waits for the restart an earlier change asked for
     _CARRIER_SWITCH_TIMEOUT = 120  # seconds for the O-RU carriers to settle; the latency depends on the O-RU
     _ENERGY_SAVING_RETRY = 60  # seconds between retries of a failed energy-saving switch
+    _CELL_STATE_RETRY = 30  # seconds between retries of a cell's admin_state or cell_barred
 
     def __init__(
         self,
@@ -337,6 +345,7 @@ class ConfigManager:
         self._mplane = mplane  # MplaneSession when this adapter manages the O-RU, else None
         self._alarm_mgr = alarm_mgr
         self._ws_connects_seen = 0
+        self._cell_retry_at = 0.0  # when the cells that are not in their state yet are looked at again
 
     def _build_filter_xml(self):
         """Subtree filter over ManagedElement (rendering profiles) and, with --ru_forward,
@@ -363,8 +372,10 @@ class ConfigManager:
         raw_xml = self._get_config_xml()
         raw_config = xmltodict.parse(raw_xml)
 
-        # Create diff between old and new config
-        diff = DeepDiff(self.last_config, raw_config, ignore_order=True)
+        # Create diff between old and new config. Always paired (cutoff_intersection_for_pairs): a change in
+        # most entries of a list, a leaf in every NRCellCU say, is reported as those leaves and not as whole
+        # entries, which the classification below cannot tell from a new cell.
+        diff = DeepDiff(self.last_config, raw_config, ignore_order=True, cutoff_intersection_for_pairs=1)
         if not diff:
             logging.debug("No config change detected")
             return
@@ -508,20 +519,105 @@ class ConfigManager:
             # Send update command
             self._ws.send_rrm_policy_ratio_command(rrm_policy_config)
 
+        # The cell states first: a cell that is locked and switched off in one change is off already when
+        # the energy-saving switch waits for it.
+        if "ocudu_nrcellcu_extensions" in str(diff):
+            await self._apply_cell_states(raw_config)
+
         if "CESManagementFunction" in str(diff):
             await self._switch_energy_saving_cells(
                 extract_energy_saving_cells(self.last_config),
                 extract_energy_saving_cells(raw_config),
                 all_cells_energy_saving(raw_config),
+                self._admin_locked(raw_config),
             )
 
-    async def _switch_energy_saving_cells(self, old_cells, new_cells, carriers_off):
+    @staticmethod
+    def _admin_locked(raw_config):
+        """The (plmn, nci) of the cells whose admin_state is locked (ocudu_nrcellcu_extensions)."""
+        return {key for key, state in extract_cell_states(raw_config).items() if state["locked"]}
+
+    async def _apply_cell_states(self, raw_config):
+        """Bring every cell that carries ocudu_nrcellcu_extensions to its admin_state and cell_barred.
+
+        The cell's state is read from the CU-CP first and only what differs is sent, the bar before the
+        lock: the CU-CP refuses a cell_lock for a cell that is locked already.
+
+        A cell that carried the extension in the config before this one (last_config) and lost it goes
+        back to OCUDU's defaults, unlocked and not barred, which is what the config file says of it from
+        then on. It is remembered (cell_state_released) until it is there or carries the extension again.
+        A cell that never carried the extension is not touched.
+
+        A cell has one lock and two reasons for it, so a cell that energy saving has off is not unlocked
+        here: one it is asked to switch off, one whose switch-on is still to come (asked for in the config
+        before this one: the switch-on follows this and brings the O-RU carriers back first) and one
+        whose switch is waiting for its retry. Its switch-on leaves an administratively locked cell
+        locked (_switch_energy_saving_cells).
+
+        A cell the CU-CP does not know yet (its DU has not connected), a refused command and a state that
+        does not show in time are retried (run) until the cell holds its state or the request changes. So is
+        a cell that was sent a command, whatever the reply: the CU-CP answers when the command is scheduled
+        and has the new state at once, and puts the old one back when the DU fails the update. The next pass
+        reads such a cell again.
+        """
+        wanted = extract_cell_states(raw_config)
+        self.state.cell_state_released.update(extract_cell_states(self.last_config).keys() - wanted.keys())
+        self.state.cell_state_released.difference_update(wanted)
+        for key in self.state.cell_state_released:
+            wanted[key] = {"locked": False, "barred": False}
+        energy_saving = {
+            key
+            for config in (self.last_config, raw_config)
+            for key, cell in extract_energy_saving_cells(config).items()
+            if cell["control"] == "toBeEnergySaving"
+        } | set(self.state.energy_saving_retry)
+        pending = set()  # the cells that are not in their state yet
+        for (plmn, nci), want in wanted.items():
+            cgi = {"plmn": plmn, "nci": nci}
+            try:
+                status = (await self._ws.request({"cmd": "cell_status", "cgi": cgi})).get("result")
+                if not status:
+                    logging.info(f"Cell state: the CU-CP does not have cell {cgi} yet")
+                    pending.add((plmn, nci))
+                    continue
+                if bool(status.get("cell_barred")) != want["barred"]:
+                    cmd = "cell_bar" if want["barred"] else "cell_unbar"
+                    logging.info(f"Cell state: {cmd} cell {cgi}")
+                    pending.add((plmn, nci))
+                    await self._ws.request({"cmd": cmd, "cgi": cgi})
+                admin_state = status.get("admin_state")
+                if want["locked"] and admin_state == "unlocked":
+                    cmd, target = "cell_lock", "locked"
+                elif not want["locked"] and admin_state == "locked" and (plmn, nci) not in energy_saving:
+                    cmd, target = "cell_unlock", "unlocked"
+                else:
+                    # In its state, or locking (shutting_down) and looked at again by the retry.
+                    if admin_state not in ("locked", "unlocked"):
+                        pending.add((plmn, nci))
+                    continue
+                logging.info(f"Cell state: {cmd} cell {cgi}")
+                pending.add((plmn, nci))
+                if "error" not in await self._ws.request({"cmd": cmd, "cgi": cgi}):
+                    await self._wait_cell_status(cgi, lambda r, t=target: r.get("admin_state") == t)
+                    logging.info(f"Cell state: cell {cgi} is {target}")
+            except (asyncio.TimeoutError, ConnectionError) as e:
+                logging.warning(f"Cell state: cell {cgi} not in its state yet: {e!r}")
+                pending.add((plmn, nci))
+        self.state.cell_state_released.intersection_update(pending)
+        self.state.cell_state_retry = bool(pending)
+        self._cell_retry_at = asyncio.get_running_loop().time() + self._CELL_STATE_RETRY
+
+    async def _switch_energy_saving_cells(self, old_cells, new_cells, carriers_off, admin_locked=frozenset()):
         """Switch off (toBeEnergySaving) or on every cell whose energySavingControl changed.
 
         A removed CESManagementFunction or energySavingControl counts as toBeNotEnergySaving.
         carriers_off: every cell is to be off, so the O-RU carriers go down too, once every
         switch-off here has succeeded. A failed switch is retried (run) until it succeeds or the
         request for the cell changes.
+
+        admin_locked: the cells whose admin_state is locked. A switch-on leaves such a cell locked.
+        A switch-off sends nothing to a cell that is locked already, by its admin_state or by anything
+        else (the CU-CP refuses a cell_lock for a locked cell), and only waits for it to be off.
         """
         switched_off = []  # one result per switch-off attempted here
         for plmn, nci in old_cells.keys() | new_cells.keys():
@@ -540,16 +636,27 @@ class ConfigManager:
             if not to_energy_saving and not await self._switch_ru_carriers(False):
                 logging.warning(f"Energy saving: O-RU carriers not back, cell {cgi} stays off until the retry")
                 continue
-            logging.info(f"Energy saving: {cmd} cell {cgi}")
+            # The cell's lock is not always this switch's to change: an administratively locked cell stays
+            # locked whatever energy saving asks for, and a cell that is locked already, or locking, takes
+            # no cell_lock. A switch-off still waits until the cell is off, for the carriers.
+            held = (plmn, nci) in admin_locked
             if to_energy_saving:
                 switched_off.append(False)
+            target = ("locked", "disabled") if to_energy_saving or held else ("unlocked", "enabled")
             try:
-                if "error" in await self._ws.request({"cmd": cmd, "cgi": cgi}):
-                    continue
-                target = ("locked", "disabled") if to_energy_saving else ("unlocked", "enabled")
-                await self._wait_cell_status(
-                    cgi, lambda r, t=target: (r.get("admin_state"), r.get("operational_state")) == t
-                )
+                held = await self._cell_locked(cgi) if to_energy_saving else held
+                if not held:
+                    logging.info(f"Energy saving: {cmd} cell {cgi}")
+                    if "error" in await self._ws.request({"cmd": cmd, "cgi": cgi}):
+                        continue
+                elif to_energy_saving:
+                    logging.info(f"Energy saving: cell {cgi} is locked already, no {cmd}")
+                else:
+                    logging.info(f"Energy saving: cell {cgi} is administratively locked, no {cmd}")
+                if to_energy_saving or not held:
+                    await self._wait_cell_status(
+                        cgi, lambda r, t=target: (r.get("admin_state"), r.get("operational_state")) == t
+                    )
             except (asyncio.TimeoutError, ConnectionError) as e:
                 logging.warning(f"Energy saving: {cmd} cell {cgi} failed: {e!r}")
                 continue
@@ -557,7 +664,14 @@ class ConfigManager:
             del self.state.energy_saving_retry[(plmn, nci)]
             if to_energy_saving:
                 switched_off[-1] = True
-            await self._report_energy_saving(new_cell, (new_cell or old_cells[(plmn, nci)])["du_dn"], to_energy_saving)
+            # No NRCellDU to report on (None) for an administratively locked cell: it is off before the switch
+            # and after it. A cell that took no cell_lock because it was locked already is reported: it may
+            # be this switch's own lock that showed late (a retry), and its switch-on reports the way back.
+            await self._report_energy_saving(
+                new_cell,
+                None if (plmn, nci) in admin_locked else (new_cell or old_cells[(plmn, nci)])["du_dn"],
+                to_energy_saving,
+            )
         # After the loop, so no cell is still up on sleeping carriers; the cells are off either
         # way, a carrier failure raises the alarm.
         if carriers_off and switched_off and all(switched_off):
@@ -585,7 +699,7 @@ class ConfigManager:
             if status["admin_state"] != "locked":
                 relock[(plmn, nci)] = cell
         if relock:
-            await self._switch_energy_saving_cells({}, relock, carriers_off)
+            await self._switch_energy_saving_cells({}, relock, carriers_off, self._admin_locked(self.last_config))
         elif carriers_off:
             # Only the adapter restarted: every cell is still off, keep the carriers down too.
             await self._switch_ru_carriers(True)
@@ -599,7 +713,10 @@ class ConfigManager:
             logging.info(f"Energy saving: retrying the switch of cells {sorted(retry)}")
             # A cell whose request changed since compares equal to its retry entry and is dropped.
             await self._switch_energy_saving_cells(
-                retry, {key: cell for key, cell in cells.items() if key in retry}, carriers_off
+                retry,
+                {key: cell for key, cell in cells.items() if key in retry},
+                carriers_off,
+                self._admin_locked(self.last_config),
             )
         elif self.state.ru_carriers_off_retry and carriers_off:
             logging.info("Energy saving: retrying the O-RU carrier switch-off")
@@ -683,6 +800,11 @@ class ConfigManager:
             timeout_s=self._CARRIER_SWITCH_TIMEOUT, poll_interval_s=1, strict=True, target=target
         )
         return states, target
+
+    async def _cell_locked(self, cgi):
+        """Whether the CU-CP has the cell locked, or locking (shutting_down)."""
+        result = (await self._ws.request({"cmd": "cell_status", "cgi": cgi})).get("result") or {}
+        return result.get("admin_state") in ("locked", "shutting_down")
 
     async def _wait_cell_status(self, cgi, done):
         """Poll cell_status until done(result) holds and return that result, or time out."""
@@ -842,7 +964,17 @@ class ConfigManager:
 
                 if self.state.ws_connects != self._ws_connects_seen:
                     self._ws_connects_seen = self.state.ws_connects
+                    # The gNB reads admin_state and cell_barred from its config file at start; this
+                    # covers a gNB that started from an older file and an adapter that restarted.
+                    # Before energy saving, as in update_runtime_config.
+                    await self._apply_cell_states(self.last_config)
                     await self._reapply_energy_saving()
+
+                # A cell that is not in its admin_state or cell_barred yet, or was sent a command, is looked
+                # at again _CELL_STATE_RETRY seconds after the last pass, whatever started that pass: its DU
+                # may connect at any time, and has answered a command by then.
+                if self.state.cell_state_retry and asyncio.get_running_loop().time() >= self._cell_retry_at:
+                    await self._apply_cell_states(self.last_config)
 
                 # A failed energy-saving switch is retried every _ENERGY_SAVING_RETRY seconds, counted
                 # from when it first shows up here.

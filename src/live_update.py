@@ -64,11 +64,18 @@ def is_live_mobility_path(path: tuple) -> bool:
     return len(path) >= 3 and path[:2] == ("cu_cp", "mobility") and path[2] in ("cells", "report_configs")
 
 
+def is_live_cell_state_path(path: tuple) -> bool:
+    """The admin_state or cell_barred of a cu_cp.logical_cells entry. Not its sector_id: the cells a CU-CP is
+    started with change only with a restart."""
+    return len(path) == 4 and path[:2] == ("cu_cp", "logical_cells") and path[3] in ("admin_state", "cell_barred")
+
+
 def is_live_path(path: tuple) -> bool:
-    """A rendered path the running gNB takes without a restart: SIB2/3/4, mobility, and the SSB power and
-    slicing the adapter applies with ssb_set and rrm_policy_ratio_set."""
+    """A rendered path the running gNB takes without a restart: SIB2/3/4, mobility, and what the adapter
+    applies with commands of its own: the SSB power (ssb_set), slicing (rrm_policy_ratio_set) and a cell's
+    admin_state and cell_barred (cell_lock, cell_unlock, cell_bar, cell_unbar)."""
     runtime = len(path) >= 3 and path[0] == "cells" and path[2] in ("ssb", "slicing")
-    return runtime or is_live_sib_path(path) or is_live_mobility_path(path)
+    return runtime or is_live_cell_state_path(path) or is_live_sib_path(path) or is_live_mobility_path(path)
 
 
 # The values the gNB uses for SIB keys the config file leaves out, in config-file units; sib_update needs

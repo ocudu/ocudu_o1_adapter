@@ -54,6 +54,26 @@ SIB2, SIB3 and SIB4 changes and mobility changes (report configurations, cells, 
 the running OCUDU with the `sib_update` and `mobility_*` remote commands instead, without a restart; a change these
 commands cannot make, or one OCUDU refuses or does not answer, falls back to the restart.
 
+A cell of the CU-CP is locked and barred through its `NRCellCU`: `admin_state` (`unlocked` or `locked`) and
+`cell_barred` in `ocudu_nrcellcu_extensions`. A change is applied to the running CU-CP without a restart: the
+adapter reads the cell's state (`cell_status`) and sends only what differs (`cell_bar`, `cell_unbar`, `cell_lock`,
+`cell_unlock`). It does so again on every new WebSocket session, and every 30 seconds for a cell that is not in
+its state yet, for example because its DU has not connected. A cell that was sent a command is read once more
+after those 30 seconds: the CU-CP answers before the DU has applied the change, and takes the change back if the
+DU fails it. A cell whose `NRCellCU` loses the extension goes back to `unlocked` and not barred. A cell has one
+lock and two reasons for it: it stays locked while its `admin_state` is `locked` or its `energySavingControl` is
+`toBeEnergySaving`.
+
+One edit may change several cells, or all of them. It may also change a cell's state together with a SIB or a
+mobility setting and is still applied without a restart, with one exception: the edit that gives the first
+`NRCellCU` its extension, or takes it from the last one. The config file gains or loses its list of cells then
+(below), and with a SIB or mobility change in the same edit the adapter restarts OCUDU.
+
+The adapter also writes the state into the config file as `cu_cp.logical_cells`, so a restarted CU-CP starts with
+it. It does so once any `NRCellCU` carries the extension, and then for every `NRCellCU` (and, on a gNB, for the
+cells of its DU): a CU-CP that is given this list activates only the cells in it. Keep an `NRCellCU` for every
+cell of the CU-CP once one of them is locked or barred.
+
 To reset the health status by hand send the following command to the server:
 
 `$ curl -H 'Content-Type: application/json' -d '{ "restarted": True}' -X POST http://localhost:5000/restarted`
