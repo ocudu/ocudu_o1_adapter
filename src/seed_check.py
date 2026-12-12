@@ -54,6 +54,9 @@ OCUDU_DEFAULTS: Dict[Path, str] = {
     ("cu_cp", "amf", "supported_tracking_areas", "0", "tac"): "7",
     ("cu_cp", "amf", "supported_tracking_areas", "0", "plmn_list", "0", "plmn"): "00101",
     ("cu_cp", "amf", "supported_tracking_areas", "0", "plmn_list", "0", "tai_slice_support_list", "0", "sst"): "1",
+    # apps/units/o_cu_cp/cu_cp/cu_cp_unit_config.h:212, :215
+    ("cu_cp", "logical_cells", "*", "admin_state"): "unlocked",
+    ("cu_cp", "logical_cells", "*", "cell_barred"): "false",
     # apps/units/flexible_o_du/o_du_high/du_high/du_high_config.h:1349, :1352
     ("cells", "*", "slicing", "*", "sched_cfg", "min_prb_policy_ratio"): "0",
     ("cells", "*", "slicing", "*", "sched_cfg", "max_prb_policy_ratio"): "100",
@@ -131,6 +134,24 @@ def align_mobility_cells(cfg, rendered):
     for index, cell in enumerate(order):
         rank.setdefault(normalize((cell or {}).get("nr_cell_id")), index)
     cells.sort(key=lambda cell: rank.get(normalize((cell or {}).get("nr_cell_id")), len(order)))
+
+
+def _logical_cells(cfg):
+    return ((cfg or {}).get("cu_cp") or {}).get("logical_cells")
+
+
+def align_logical_cells(cfg, rendered):
+    """cfg's cu_cp.logical_cells in the order rendered lists them, cells it does not list last.
+
+    OCUDU keys these cells by sector_id and ignores their order (lib/cu_cp/logical_cell_manager.cpp:14
+    @690d1c25), while the render orders them by sector_id."""
+    cells, order = _logical_cells(cfg), _logical_cells(rendered)
+    if not isinstance(cells, list) or not isinstance(order, list):
+        return
+    rank: Dict[Any, int] = {}
+    for index, cell in enumerate(order):
+        rank.setdefault(normalize((cell or {}).get("sector_id")), index)
+    cells.sort(key=lambda cell: rank.get(normalize((cell or {}).get("sector_id")), len(order)))
 
 
 def _is_empty(value):
@@ -293,6 +314,7 @@ def check(input_text: str, rendered_text: str) -> SeedReport:
     given = effective(yaml.load(input_text, Loader=yaml.BaseLoader))
     back_tree = effective(yaml.load(rendered_text, Loader=yaml.BaseLoader))
     align_mobility_cells(given, back_tree)
+    align_logical_cells(given, back_tree)
     given_flat, back_flat = flatten(given), flatten(back_tree)
 
     residual_roots: Dict[Path, None] = {}

@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 """The cu_cp part of yaml_to_netconf: the GNBCUCPFunction endpoints, tracking area, extension leaves and
-mobility (the NRCellCU objects and their NRCellRelations)."""
+the cells (the NRCellCU objects of cu_cp.mobility and cu_cp.logical_cells, and their NRCellRelations)."""
 
 import copy
 import logging
@@ -26,7 +26,7 @@ _AMF_ENDPOINT_KEYS = ("addrs", "bind_addrs", "supported_tracking_areas")
 def overlay_cucp(cu_cp, gnbcucp, written, gnb_id=(411, 22), managed_element_id=""):
     """Overlay the cu_cp block of a srsRAN YAML config onto a scaffold GNBCUCPFunction element, in place.
 
-    gnb_id is the (gNBId, gNBIdLength) of the seed, which mobility needs to tell a cell's local id from
+    gnb_id is the (gNBId, gNBIdLength) of the seed, which the cells need to tell a cell's local id from
     its NR cell id; managed_element_id goes into the DNs mobility writes.
     """
     ext = gnbcucp.get("ocudu_gnbcucpfunction_extensions")
@@ -50,8 +50,8 @@ def overlay_cucp(cu_cp, gnbcucp, written, gnb_id=(411, 22), managed_element_id="
         else:
             logging.warning("Scaffold GNBCUCPFunction has no extension container; dropping %s", ", ".join(mirrored))
 
-    if cu_cp.get("mobility"):
-        _overlay_mobility(cu_cp["mobility"], gnbcucp, written, gnb_id, managed_element_id)
+    if cu_cp.get("mobility") or cu_cp.get("logical_cells"):
+        _overlay_cells(cu_cp, gnbcucp, written, gnb_id, managed_element_id)
 
 
 def _overlay_cucp_endpoints(cu_cp, gnbcucp, written):
@@ -113,27 +113,48 @@ _MOBILITY_FLAGS = ("trigger_handover_from_measurements", "trigger_cho_on_ue_setu
 _MOBILITY_NS = "urn:ocudu-gnbcucpfunction-mobility-extension:1.0"
 
 
-def _overlay_mobility(mobility, gnbcucp, written, gnb_id, managed_element_id):
-    """Overlay cu_cp.mobility: the flags and report configs onto the mobility extension, every cell of this
-    gNB onto an NRCellCU (cellLocalId from its NR cell id) with its periodic report config, and every
-    neighbour of such a cell onto an NRCellRelation that names the neighbour's NRCellCU.
+def _served_plmn(cu_cp):
+    """The (mcc, mnc) of the first PLMN the CU-CP serves, which is the PLMN the CU-CP addresses its own
+    cells with (the cgi of cell_lock, cell_bar and cell_status): OCUDU's default without a tracking area,
+    None for a value that cannot be split (the scaffold's PLMN is kept then, as on the GNBCUCPFunction)."""
+    areas = (cu_cp.get("amf") or {}).get("supported_tracking_areas") or []
+    if not areas:
+        return "001", "01"
+    try:
+        return _split_plmn(areas[0]["plmn_list"][0]["plmn"])
+    except (KeyError, IndexError, TypeError):
+        return None
 
-    Inverse of netconf_to_yaml.extract_cucp_mobility_config. A cell of another gNB has no NRCellCU here and
-    is left out (the round-trip check reports it).
+
+def _overlay_cells(cu_cp, gnbcucp, written, gnb_id, managed_element_id):
+    """Overlay the cells of this CU-CP.
+
+    cu_cp.mobility: the flags and report configs onto the mobility extension, every cell of this gNB onto
+    an NRCellCU (cellLocalId from its NR cell id) with its periodic report config, and every neighbour of
+    such a cell onto an NRCellRelation that names the neighbour's NRCellCU.
+
+    cu_cp.logical_cells: every entry onto the NRCellCU whose cellLocalId is its sector_id, with its
+    admin_state and cell_barred (OCUDU's defaults for a key the entry leaves out), so a cell that
+    cu_cp.mobility names as well is one NRCellCU.
+
+    Inverse of netconf_to_yaml.extract_cucp_mobility_config and extract_logical_cells. A cell of another
+    gNB has no NRCellCU here and is left out (the round-trip check reports it).
     """
-    mob_ext = gnbcucp.setdefault("ocudu_gnbcucpfunction_mobility_extensions", {"@xmlns": _MOBILITY_NS})
-    for key in _MOBILITY_FLAGS:
-        if key in mobility:
-            _write(mob_ext, key, _scalar_to_text(mobility[key]), written)
-    if mobility.get("report_configs"):
-        _merge(mob_ext, "report_configs", mobility["report_configs"], written)
+    mobility = cu_cp.get("mobility") or {}
+    if mobility:
+        mob_ext = gnbcucp.setdefault("ocudu_gnbcucpfunction_mobility_extensions", {"@xmlns": _MOBILITY_NS})
+        for key in _MOBILITY_FLAGS:
+            if key in mobility:
+                _write(mob_ext, key, _scalar_to_text(mobility[key]), written)
+        if mobility.get("report_configs"):
+            _merge(mob_ext, "report_configs", mobility["report_configs"], written)
 
     templates = _ensure_list(gnbcucp.get("NRCellCU"))
     if not templates:
-        logging.warning("Scaffold GNBCUCPFunction has no NRCellCU; dropping cu_cp.mobility.cells")
+        logging.warning("Scaffold GNBCUCPFunction has no NRCellCU; dropping the cu_cp.mobility and logical_cells cells")
         return
-    cells = _MobilityCells(gnbcucp, templates[0], gnb_id, managed_element_id, written)
-    _write(gnbcucp, "NRCellCU", cells.build(mobility.get("cells") or []), written)
+    cells = _CucpCells(gnbcucp, templates[0], gnb_id, managed_element_id, written, _served_plmn(cu_cp))
+    _write(gnbcucp, "NRCellCU", cells.build(mobility.get("cells") or [], cu_cp.get("logical_cells") or []), written)
     if cells.network:
         _write(gnbcucp, "NRNetwork", cells.network, written)
 
@@ -145,19 +166,26 @@ _EXTERNAL_CELL_EXTENSION_KEYS = ("band", "tac", "ssb_period", "ssb_offset", "ssb
 _EXTERNAL_CELL_3GPP_KEYS = ("nr_cell_id", "gnb_id_bit_length", "pci", "plmn", "ssb_arfcn", "ssb_scs")
 
 
-class _MobilityCells:  # pylint: disable=too-few-public-methods,too-many-instance-attributes
-    """Builds the NRCellCU objects (and their NRCellRelations) of the cu_cp.mobility cells of this gNB, and
-    the NRNetwork that holds the cells of other gNBs: an ExternalGNBCUCPFunction per gNB with its
-    ExternalNRCellCUs, and an NRFrequency per SSB carrier they use."""
+class _CucpCells:  # pylint: disable=too-few-public-methods,too-many-instance-attributes
+    """Builds the NRCellCU objects of this gNB's cells: those of cu_cp.mobility with their NRCellRelations
+    and those of cu_cp.logical_cells with their state. Also the NRNetwork that holds the mobility cells of
+    other gNBs: an ExternalGNBCUCPFunction per gNB with its ExternalNRCellCUs, and an NRFrequency per SSB
+    carrier they use."""
 
     def __init__(
-        self, gnbcucp, template, gnb_id, managed_element_id, written
+        self, gnbcucp, template, gnb_id, managed_element_id, written, plmn=None
     ):  # pylint: disable=too-many-arguments,too-many-positional-arguments
         self._gnb, self._length = gnb_id
         self._written = written
         self._template = copy.deepcopy(template)
         self._template.pop("NRCellRelation", None)
-        self._template.get("attributes", {}).pop("ocudu_nrcellcu_mobility_extensions", None)
+        attrs = self._template.setdefault("attributes", {})
+        attrs.pop("ocudu_nrcellcu_mobility_extensions", None)
+        attrs.pop("ocudu_nrcellcu_extensions", None)
+        # The scaffold's cell serves the scaffold's PLMN: a cell of this CU-CP serves the CU-CP's.
+        plmn_info = next(iter(_ensure_list(attrs.get("pLMNInfoList"))), None)
+        if plmn is not None and isinstance(plmn_info, dict):
+            attrs["pLMNInfoList"] = dict(plmn_info, mcc=plmn[0], mnc=plmn[1])
         self._relation_template = next(iter(_ensure_list(template.get("NRCellRelation"))), None)
         self._cucp_dn = f"ManagedElement={managed_element_id},GNBCUCPFunction={gnbcucp.get('id')}"
         self._dns: Dict[int, str] = {}  # NR cell id -> DN of its NRCellCU or ExternalNRCellCU
@@ -166,8 +194,15 @@ class _MobilityCells:  # pylint: disable=too-few-public-methods,too-many-instanc
         self._frequencies: Dict[Tuple[str, str], Dict[str, Any]] = {}
         self.network: List[Dict[str, Any]] = []
 
-    def build(self, mobility_cells):
-        """The NRCellCU list of the given cu_cp.mobility.cells entries; fills network with the others."""
+    def build(self, mobility_cells, logical_cells=()):
+        """The NRCellCU list of the given cu_cp.mobility.cells and cu_cp.logical_cells entries, the mobility
+        cells first; fills network with the mobility cells of other gNBs."""
+        logical = {}
+        for entry in logical_cells:
+            try:
+                logical[int(str((entry or {})["sector_id"]), 0)] = entry
+            except (KeyError, ValueError):
+                logging.warning("cu_cp.logical_cells entry %r has no sector_id; left out", entry)
         own = []
         for cell in mobility_cells:
             nci = int(str(cell.get("nr_cell_id")), 0)
@@ -184,7 +219,8 @@ class _MobilityCells:  # pylint: disable=too-few-public-methods,too-many-instanc
                 network["NRFrequency"] = list(self._frequencies.values())
             network["ExternalGNBCUCPFunction"] = list(self._external_gnbs.values())
             self.network = [network]
-        return [self._cell(cell, local_id) for cell, local_id in own]
+        nodes = [self._cell(cell, local_id, logical.pop(local_id, None)) for cell, local_id in own]
+        return nodes + [self._cell({}, local_id, entry) for local_id, entry in logical.items()]
 
     def _external_cell(self, cell, nci):
         """An ExternalNRCellCU (under its gNB's ExternalGNBCUCPFunction) for a cell of another gNB."""
@@ -236,11 +272,20 @@ class _MobilityCells:  # pylint: disable=too-few-public-methods,too-many-instanc
             }
         return self._frequencies[freq_key]["id"]
 
-    def _cell(self, cell, local_id):
+    def _cell(self, cell, local_id, logical=None):
         node = copy.deepcopy(self._template)
         node["id"] = f"nrcellcu{local_id}"
         attrs = node.setdefault("attributes", {})
         _write(attrs, "cellLocalId", str(local_id), self._written)
+        if logical is not None:
+            # Both leaves, also at OCUDU's default: the extension on any NRCellCU is what makes the
+            # adapter render cu_cp.logical_cells, as the YAML has it.
+            state = {
+                "@xmlns": _CUCP_NS,
+                "admin_state": _scalar_to_text(logical.get("admin_state", "unlocked")).lower(),
+                "cell_barred": _scalar_to_text(logical.get("cell_barred", False)).lower(),
+            }
+            _write(attrs, "ocudu_nrcellcu_extensions", state, self._written)
         if "periodic_report_cfg_id" in cell:
             ext = {"@xmlns": _MOBILITY_NS, "periodic_report_cfg_id": _scalar_to_text(cell["periodic_report_cfg_id"])}
             _write(attrs, "ocudu_nrcellcu_mobility_extensions", ext, self._written)

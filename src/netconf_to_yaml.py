@@ -589,6 +589,29 @@ def extract_ssb_runtime_config(raw_config):
     return du_cell_config
 
 
+def _nrcellcus_by_cgi(raw_config):
+    """Each NRCellCU of the GNBCUCPFunction with its (plmn, nci): the cgi the CU-CP's cell commands take,
+    from the cell's first PLMN and NCI = (gNBId << (36 - gNBIdLength)) | cellLocalId per 3GPP TS 38.300.
+    An NRCellCU that does not give both is left out."""
+    try:
+        nc_cucp = raw_config["data"]["ManagedElement"]["GNBCUCPFunction"]
+        gnb_id = int(nc_cucp["attributes"]["gNBId"])
+        cell_id_shift = 36 - int(nc_cucp["attributes"]["gNBIdLength"])
+    except (KeyError, TypeError, ValueError):
+        return []
+
+    cells = []
+    for nrcellcu in ensure_list(nc_cucp.get("NRCellCU")):
+        try:
+            attrs = nrcellcu["attributes"]
+            plmn_info = ensure_list(attrs["pLMNInfoList"])[0]
+            nci = (gnb_id << cell_id_shift) | int(attrs["cellLocalId"])
+            cells.append(((plmn_info["mcc"] + plmn_info["mnc"], nci), nrcellcu))
+        except (KeyError, IndexError, TypeError, ValueError) as e:
+            logging.warning(f"Couldn't read the PLMN and cell id of NRCellCU {nrcellcu.get('id')}: {e!r}")
+    return cells
+
+
 def extract_energy_saving_cells(raw_config):
     """Map each NRCellCU's (plmn, nci) to its CESManagementFunction energySavingControl and DNs.
 
@@ -600,7 +623,6 @@ def extract_energy_saving_cells(raw_config):
         me = raw_config["data"]["ManagedElement"]
         nc_cucp = me["GNBCUCPFunction"]
         gnb_id = int(nc_cucp["attributes"]["gNBId"])
-        cell_id_shift = 36 - int(nc_cucp["attributes"]["gNBIdLength"])
         me_dn = f"ManagedElement={me['id']}"
     except (KeyError, TypeError):
         return {}
@@ -614,18 +636,15 @@ def extract_energy_saving_cells(raw_config):
             )
 
     cells = {}
-    for nrcellcu in ensure_list(nc_cucp.get("NRCellCU")):
+    for key, nrcellcu in _nrcellcus_by_cgi(raw_config):
         for ces in ensure_list(nrcellcu.get("CESManagementFunction")):
             control = (ces.get("attributes") or {}).get("energySavingControl")
             if control:
-                attrs = nrcellcu["attributes"]
-                plmn_info = ensure_list(attrs["pLMNInfoList"])[0]
-                local_id = int(attrs["cellLocalId"])
-                cells[(plmn_info["mcc"] + plmn_info["mnc"], (gnb_id << cell_id_shift) | local_id)] = {
+                cells[key] = {
                     "control": control,
                     "ces_dn": f"{me_dn},GNBCUCPFunction={nc_cucp['id']},NRCellCU={nrcellcu['id']},"
                     f"CESManagementFunction={ces['id']}",
-                    "du_dn": du_dns.get(local_id),
+                    "du_dn": du_dns.get(int(nrcellcu["attributes"]["cellLocalId"])),
                 }
                 break
     return cells
@@ -639,6 +658,76 @@ def all_cells_energy_saving(raw_config):
         return False
     cells = extract_energy_saving_cells(raw_config).values()
     return 0 < nof_cells == len(cells) and all(cell["control"] == "toBeEnergySaving" for cell in cells)
+
+
+def _nrcellcu_state(nrcellcu):
+    """The (admin_state, cell_barred) an NRCellCU carries in ocudu_nrcellcu_extensions, a leaf that is not
+    set at OCUDU's default; None for a cell without the extension. The extension is a presence container,
+    so a cell that carries it with both leaves at their defaults comes with an empty element."""
+    attrs = nrcellcu.get("attributes") or {}
+    if "ocudu_nrcellcu_extensions" not in attrs:
+        return None
+    ext = attrs["ocudu_nrcellcu_extensions"]
+    ext = ext if isinstance(ext, dict) else {}
+    return str(ext.get("admin_state", "unlocked")), str(ext.get("cell_barred", "false"))
+
+
+def extract_logical_cells(raw_config):
+    """Build cu_cp.logical_cells from the NRCellCU objects: each cell's sector_id (its cellLocalId) with its
+    admin_state and cell_barred, ordered by sector_id.
+
+    Nothing is rendered while no NRCellCU carries ocudu_nrcellcu_extensions, so a datastore without it
+    renders the config it rendered before. Once one does, the list names every NRCellCU, a cell without
+    the extension at OCUDU's defaults, and on a ManagedElement that also holds this gNB's GNBDUFunction
+    the cells of that DU as well: the CU-CP takes a non-empty list as the set of cells it may activate,
+    and keeps a cell a DU reports outside it locked (lib/cu_cp/logical_cell_manager.cpp:106 @690d1c25).
+    """
+    try:
+        me = raw_config["data"]["ManagedElement"]
+        nc_cucp = me["GNBCUCPFunction"]
+    except (KeyError, TypeError):
+        return []
+
+    states = {}
+    declared = False
+    for nrcellcu in ensure_list(nc_cucp.get("NRCellCU")):
+        try:
+            local_id = int(nrcellcu["attributes"]["cellLocalId"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        state = _nrcellcu_state(nrcellcu)
+        declared = declared or state is not None
+        states[local_id] = state or ("unlocked", "false")
+    if not declared:
+        return []
+
+    nc_du = me.get("GNBDUFunction")
+    try:
+        same_gnb = isinstance(nc_du, dict) and int(nc_du["attributes"]["gNBId"]) == int(nc_cucp["attributes"]["gNBId"])
+    except (KeyError, TypeError, ValueError):
+        same_gnb = False
+    if same_gnb:
+        for nrcelldu in get_du_cell_config(raw_config):
+            try:
+                states.setdefault(int(nrcelldu["attributes"]["cellLocalId"]), ("unlocked", "false"))
+            except (KeyError, TypeError, ValueError):
+                continue
+
+    return [
+        {"sector_id": local_id, "admin_state": admin_state, "cell_barred": cell_barred}
+        for local_id, (admin_state, cell_barred) in sorted(states.items())
+    ]
+
+
+def extract_cell_states(raw_config):
+    """Map the (plmn, nci) of each NRCellCU that carries ocudu_nrcellcu_extensions to the state it asks
+    for: {"locked": bool, "barred": bool}."""
+    cells = {}
+    for key, nrcellcu in _nrcellcus_by_cgi(raw_config):
+        state = _nrcellcu_state(nrcellcu)
+        if state is not None:
+            cells[key] = {"locked": state[0].lower() == "locked", "barred": state[1].lower() == "true"}
+    return cells
 
 
 def extract_rrm_policy_ratio_config(raw_config):
@@ -777,6 +866,10 @@ def extract_cucp_config(raw_config, du_cells=None):
             cucp_config["mobility"] = mobility
     except (KeyError, ValueError, TypeError) as e:
         logging.warning(f"Couldn't extract CU-CP mobility config: {e}")
+
+    logical_cells = extract_logical_cells(raw_config)
+    if logical_cells:
+        cucp_config["logical_cells"] = logical_cells
 
     return cucp_config
 

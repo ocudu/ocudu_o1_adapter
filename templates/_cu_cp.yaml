@@ -53,6 +53,14 @@ cu_cp:
   security:{% for key, value in cucp_config.security.items() %}
     {{ key }}: {{ value }}{% endfor %}
 {% endif %}
+{% if cucp_config.logical_cells is defined %}
+  logical_cells:
+  {% for cell in cucp_config.logical_cells -%}
+  - {% for k, v in cell.items() -%}
+    {{ k }}: {{ v }}
+    {% endfor %}
+  {% endfor %}
+{% endif %}
 {% if cucp_config.mobility is defined %}
   mobility:
     {% if cucp_config.mobility.trigger_handover_from_measurements is defined -%}
