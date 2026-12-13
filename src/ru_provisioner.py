@@ -67,6 +67,7 @@ from ofh_config_builder import (
     normalize_endpoint_entries,
     validate_switching_points,
 )
+from ru_config import PM_GROUP_PREFIXES, PM_MEASUREMENT_GROUPS, PM_REPORT_INFO_GROUPS, RuConfig
 from xml_utils import ensure_list, lock_contended, LOCK_DENIED_RETRY_S
 
 # ru_provision phases. A transport failure leaves PROVISIONING standing: the
@@ -447,10 +448,23 @@ def _check_sections(config, path):
     _check_pm(pm or {}, path)
 
 
-_PM_OBJECT_KEYS = ("rx_window_objects", "transceiver_objects", "tx_objects", "epe_objects")
-_PM_MEASUREMENT_INTERVALS = ("rx_window_interval", "transceiver_interval", "tx_interval", "epe_interval")
-_PM_KEYS = (*_PM_OBJECT_KEYS, *_PM_MEASUREMENT_INTERVALS, "notification_interval")
+_PM_OBJECT_KEYS = tuple(f"{prefix}_objects" for prefix in PM_GROUP_PREFIXES)
+_PM_MEASUREMENT_INTERVALS = tuple(f"{prefix}_interval" for prefix in PM_GROUP_PREFIXES)
+# the object-unit preference of the groups with a choice, and the report-info of PM_REPORT_INFO_GROUPS
+_PM_CHOICE_KEYS = (
+    *(f"{prefix}_object_unit" for prefix, (_, units, _) in PM_MEASUREMENT_GROUPS.items() if len(units) > 1),
+    *(f"{prefix}_report_info" for prefix in PM_REPORT_INFO_GROUPS),
+)
+_PM_KEYS = (
+    *_PM_OBJECT_KEYS,
+    *_PM_MEASUREMENT_INTERVALS,
+    *_PM_CHOICE_KEYS,
+    "symbol_rssi_period",
+    "notification_interval",
+)
 _PM_OBJECT = re.compile(r"[A-Z0-9_]+")
+# the object names of the groups other than RuConfig.PM_OBJECT_KEYS may also hold hyphens
+_PM_GROUP_OBJECT = re.compile(r"[A-Z0-9_-]+")
 
 
 def _check_pm(pm, path):
@@ -459,28 +473,36 @@ def _check_pm(pm, path):
     unknown = sorted(set(pm) - set(_PM_KEYS))
     if unknown:
         raise ValueError(f"provision config {path}: pm has unknown keys {unknown}; known: {list(_PM_KEYS)}")
-    for key in _PM_OBJECT_KEYS:
+    for prefix in PM_GROUP_PREFIXES:
         # [] turns a group off; rx_window_objects alone may not be empty, as before
+        key = f"{prefix}_objects"
         objects = pm.get(key)
+        pattern = _PM_OBJECT if key in RuConfig.PM_OBJECT_KEYS else _PM_GROUP_OBJECT
         if objects is not None and (
             not isinstance(objects, list)
             or (key == "rx_window_objects" and not objects)
-            or not all(isinstance(name, str) and _PM_OBJECT.fullmatch(name) for name in objects)
+            or not all(isinstance(name, str) and pattern.fullmatch(name) for name in objects)
         ):
             raise ValueError(f"provision config {path}: pm.{key} must be a list of object names")
-    for key in (*_PM_MEASUREMENT_INTERVALS, "notification_interval"):
+    for key in _PM_CHOICE_KEYS:
+        # one name or a list
+        if not all(isinstance(name, str) and _PM_GROUP_OBJECT.fullmatch(name) for name in ensure_list(pm.get(key))):
+            raise ValueError(f"provision config {path}: pm.{key} must name object-units or report-infos")
+    for key in (*_PM_MEASUREMENT_INTERVALS, "symbol_rssi_period", "notification_interval"):
         value = pm.get(key)
         if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value <= 0):
             raise ValueError(f"provision config {path}: pm.{key} must be a positive integer, not {value!r}")
     # A notification interval longer than a measurement interval makes the
     # O-RU batch the earlier intervals into the multiple-* lists, which the
-    # bridge does not parse; the client defaults (60) stand in for omitted keys.
+    # bridge does not parse; the client defaults stand in for omitted keys
+    # (60 for RuConfig.PM_OBJECT_KEYS, else the notification interval).
     notification = pm.get("notification_interval", 60)
-    for key in _PM_MEASUREMENT_INTERVALS:
-        if notification > pm.get(key, 60):
+    for prefix in PM_GROUP_PREFIXES:
+        interval = pm.get(f"{prefix}_interval", 60 if f"{prefix}_objects" in RuConfig.PM_OBJECT_KEYS else notification)
+        if notification > interval:
             raise ValueError(
                 f"provision config {path}: pm.notification_interval ({notification}) must not exceed "
-                f"pm.{key} ({pm.get(key, 60)}); batched earlier intervals would be dropped"
+                f"pm.{prefix}_interval ({interval}); batched earlier intervals would be dropped"
             )
 
 

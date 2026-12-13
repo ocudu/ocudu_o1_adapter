@@ -40,7 +40,7 @@ from ofh_config_builder import (
     print_ofh_config,
     validate_switching_points,
 )
-from xml_utils import describe_rpc_errors, ensure_list, with_defaults_mode
+from xml_utils import describe_rpc_errors, ensure_list, lock_contended, with_defaults_mode
 
 # NACM account groups this client can act as — O-RAN WG4 M-plane specification,
 # Table 6.5-1 "Mapping of account groupings to O-RU module privileges".
@@ -61,7 +61,7 @@ WRITABLE_MODULES = {
             "ietf-interfaces",  # set_ietf_interfaces (with the o-ran-interfaces augments)
             "o-ran-processing-element",  # set_oran_processing_elements
             "o-ran-uplane-conf",  # endpoints, array carriers, low-level links, TDD pattern + binding, activation
-            "o-ran-performance-management",  # set_oran_perf_measurement / configure_perf_measurement
+            "o-ran-performance-management",  # configure_perf_measurement
             "o-ran-sync",  # set_oran_sync_config
             "o-ran-supervision",  # supervision-watchdog-reset RPC
         }
@@ -77,6 +77,32 @@ _CAPABILITY_PREFIX = "urn:ietf:params:netconf:capability:"
 # connection, reply-timeout and transport failures of an RPC
 _FAILURES = (ConnectionError, TimeoutError, TimeoutExpiredError, transport_errors.TransportError)
 
+# The measurement groups, each configured with its own two-phase edit: pm_config
+# key prefix -> (YANG name prefix, object-units by preference, report-info).
+_STATISTICS = ("MINIMUM", "MAXIMUM", "AVERAGE")
+PM_MEASUREMENT_GROUPS = {
+    "rx_window": ("rx-window", ("RU",), ("COUNT",)),
+    "transceiver": ("transceiver", ("PORT_NUMBER",), ("MINIMUM", "MAXIMUM", "LATEST")),
+    "tx": ("tx", ("RU",), ("COUNT",)),
+    # the epe object-unit (a hardware class) is left to the O-RU
+    "epe": ("epe", (), _STATISTICS),
+    "symbol_rssi": ("symbol-rssi", ("RX-ARRAY-CARRIER",), _STATISTICS),
+    "tssi": ("tssi", ("CARRIER_ARRAY_ELEMENT",), _STATISTICS),
+    "rssi": ("rssi", ("CARRIER_ARRAY_ELEMENT",), _STATISTICS),
+    "tx_antenna": ("tx-antenna", ("ARRAY_ELEMENT", "CONNECTOR_BAND"), _STATISTICS),
+    "tx_output_power": (
+        "tx-output-power",
+        ("TX-ARRAY-CARRIER", "CONNECTOR", "ARRAY-CARRIER-CONNECTOR", "TX-ARRAY-ELEMENT", "ARRAY-CARRIER-ELEMENT"),
+        _STATISTICS,
+    ),
+    "ethernet": ("ethernet", ("ETH_INTERFACE",), ("COUNT",)),
+    "pim": ("pim", ("CARRIER_ARRAY_ELEMENT", "ARRAY_ELEMENT"), _STATISTICS),
+}
+# the groups whose report-info pm_config may set (<prefix>_report_info)
+PM_REPORT_INFO_GROUPS = ("symbol_rssi", "tssi", "rssi", "tx_antenna", "tx_output_power", "pim")
+# every group's pm_config key prefix
+PM_GROUP_PREFIXES = tuple(PM_MEASUREMENT_GROUPS)
+
 
 def _measurement_objects_in_error(err, candidates):
     """Measurement-object names from `candidates` the O-RU named in its rpc-error.
@@ -88,6 +114,28 @@ def _measurement_objects_in_error(err, candidates):
     """
     text = " ".join(describe_rpc_errors(err)) + " " + str(err)
     return [obj for obj in candidates if re.search(rf"\b{re.escape(obj)}\b", text)]
+
+
+def _edit_dropping_rejected(edit, objects):
+    """Run edit(objects), dropping the objects each rpc-error names, until it is accepted.
+
+    Returns (objects, dropped), or None when the role skips the write. An
+    rpc-error that names none of the objects propagates.
+    """
+    dropped: list = []
+    while objects:
+        try:
+            if not edit(objects):
+                return None
+            break
+        except rpc_ops.RPCError as err:
+            rejected = _measurement_objects_in_error(err, sorted(set(objects)))
+            if not rejected:
+                raise
+            dropped.extend(rejected)
+            objects = [obj for obj in objects if obj not in rejected]
+            logging.info("O-RU rejected PM measurement object(s) %s; retrying without them", rejected)
+    return objects, dropped
 
 
 def parse_ru_info(hardware_data, operations_data, sync_state=None):
@@ -147,6 +195,8 @@ class RuConfig:  # pylint: disable=too-many-public-methods,too-many-instance-att
         # other session with an rpc-error and its timer starves. Everything
         # else stays on netconf_manager.
         self.supervision_manager = supervision_manager or netconf_manager
+        # pm_config keys of the PM groups the last configure_perf_measurement skipped
+        self.pm_skipped: list = []
         self.operation = "merge"  # 'merge' or 'replace'
         self.dry_run = self.netconf_manager is None
         template_dir = Path(__file__).resolve().parent.parent / "templates" / "mplane"
@@ -596,82 +646,100 @@ class RuConfig:  # pylint: disable=too-many-public-methods,too-many-instance-att
         "RX_EARLY_C",
         "RX_LATE_C",
     )
-    # pm_config keys of the measurement-object groups the templates write
+    # pm_config keys of the groups configured before the others were added: an
+    # omitted interval stays 60 and the bridge keeps their object-unit at RU
     PM_OBJECT_KEYS = ("rx_window_objects", "transceiver_objects", "tx_objects", "epe_objects")
-
-    def set_oran_perf_measurement(self, pm_config=None):
-        """Activate O-RU performance measurements (o-ran-performance-management).
-
-        pm_config keys (all optional): rx_window_objects (RU-level COUNT,
-        default _DEFAULT_RX_WINDOW_OBJECTS), transceiver_objects (per PORT_NUMBER,
-        min/max/latest), tx_objects (RU-level COUNT), epe_objects (min/max/average),
-        each <group>_interval and notification_interval (seconds, default 60; a
-        group's interval is written only with objects). enable-file-upload is left
-        untouched (o-ran-performance-management 2021-03-22 lacks it). Returns False
-        (nothing sent) when the role may not write o-ran-performance-management,
-        True after both edits.
-        """
-        pm_config = pm_config or {}
-        # the intervals pass through; the template defaults them to 60
-        rendered_config = {**pm_config, **{key: list(pm_config.get(key) or ()) for key in self.PM_OBJECT_KEYS}}
-        rendered_config["rx_window_objects"] = list(pm_config.get("rx_window_objects", self._DEFAULT_RX_WINDOW_OBJECTS))
-        # Two-phase: configure the measurement objects while inactive, then
-        # activate in a separate edit-config, so object parameter changes
-        # never coincide with an active measurement.
-        rendered_config["pm_active"] = "false"
-        if not self._set_config_from_template(
-            "oran_perf_measurement.xml",
-            "ORAN Performance measurements",
-            rendered_config,
-            module="o-ran-performance-management",
-        ):
-            return False
-        return self._set_config_from_template(
-            "oran_perf_measurement_activate.xml",
-            "ORAN Performance measurement activation",
-            rendered_config,
-            module="o-ran-performance-management",
-        )
 
     def configure_perf_measurement(self, pm_config=None):
         """Configure PM, degrading gracefully around partial O-RU support.
 
         O-RUs implement only a subset of the o-ran-performance-management
-        measurement objects, and the measurement edit is all-or-nothing (one
-        unsupported object rejects the whole set). Attempt the requested set; on
-        an rpc-error that names configured object(s), drop them and retry,
-        converging on the objects the O-RU actually supports — so no per-RU
-        object list is required. An rpc-error that names no configured object is
-        not an object-support failure and propagates unchanged; transport
-        failures always propagate. Returns {pm_config key: active objects} for
-        the groups left with objects (PM_OBJECT_KEYS); {} means the O-RU
-        supported none or the write was skipped by role.
+        measurement objects. Each PM_MEASUREMENT_GROUPS group gets its own
+        two-phase edit (rx_window_objects defaults to _DEFAULT_RX_WINDOW_OBJECTS).
+        On an rpc-error that names configured object(s) they are dropped and the
+        rest retried, converging on the objects the O-RU actually supports — so
+        no per-RU object list is required. A group rejected without naming an
+        object is skipped and the others are still configured. A held datastore
+        lock and transport failures propagate. Returns {pm_config key: active
+        objects} for the groups left with objects; {} means the O-RU supported
+        none or the write was skipped by role. pm_skipped lists the keys of the
+        skipped groups.
         """
         pm_config = dict(pm_config or {})
-        groups = {key: list(pm_config.get(key) or ()) for key in self.PM_OBJECT_KEYS}
-        groups["rx_window_objects"] = list(pm_config.get("rx_window_objects", self._DEFAULT_RX_WINDOW_OBJECTS))
-        dropped: list = []
-        while any(groups.values()):
+        if "rx_window_objects" not in pm_config:
+            pm_config["rx_window_objects"] = list(self._DEFAULT_RX_WINDOW_OBJECTS)
+        self.pm_skipped = []
+        active: dict = {}
+        for prefix, (group, _, _) in PM_MEASUREMENT_GROUPS.items():
+            key = f"{prefix}_objects"
+            objects = list(pm_config.get(key) or ())
+            carriers = None
+            if prefix == "symbol_rssi" and objects:
+                # measured and activated per rx-array-carrier
+                carriers = [
+                    carrier["name"] for kind, carrier in self.get_array_carriers() if kind == "rx-array-carriers"
+                ]
+                if not carriers:
+                    logging.info("No rx-array-carriers read from the O-RU; symbol-rssi measurements not configured")
+                    self.pm_skipped.append(key)
+                    continue
             try:
-                if not self.set_oran_perf_measurement({**pm_config, **groups}):
-                    return {}
-            except rpc_ops.RPCError as err:
-                # TODO: TEMPERATURE (transceiver and epe) drops from both groups; match the error-path if it bites
-                rejected = _measurement_objects_in_error(err, sorted({obj for objs in groups.values() for obj in objs}))
-                if not rejected:
-                    raise
-                dropped.extend(rejected)
-                groups = {key: [obj for obj in objs if obj not in rejected] for key, objs in groups.items()}
-                logging.info("O-RU rejected PM measurement object(s) %s; retrying without them", rejected)
-                continue
-            active = {key: objs for key, objs in groups.items() if objs}
-            if dropped:
-                logging.warning(
-                    "PM configured with a reduced object set — O-RU rejected %s; active: %s", dropped, active
+                result = _edit_dropping_rejected(
+                    lambda remaining, prefix=prefix, carriers=carriers: self._set_oran_perf_measurement_group(
+                        prefix, remaining, pm_config, carriers
+                    ),
+                    objects,
                 )
-            return active
-        logging.warning("O-RU rejected every configured PM measurement object; PM inactive (rejected %s)", dropped)
-        return {}
+            except rpc_ops.RPCError as err:
+                if lock_contended(err):
+                    raise
+                logging.warning("O-RU rejected %s PM measurement object(s) %s; group skipped", group, objects)
+                self.pm_skipped.append(key)
+                continue
+            if result is None:
+                return active
+            objects, dropped = result
+            if objects:
+                active[key] = objects
+            if dropped:
+                logging.warning("O-RU rejected %s PM measurement object(s) %s; active: %s", group, dropped, objects)
+        return active
+
+    def _set_oran_perf_measurement_group(self, prefix, objects, pm_config, carriers=None):
+        """Configure and activate one PM_MEASUREMENT_GROUPS group (two edits); False when the role may not.
+
+        carriers lists the rx-array-carriers symbol-rssi is configured on.
+        """
+        group, units, report_info = PM_MEASUREMENT_GROUPS[prefix]
+        units = tuple(ensure_list(pm_config.get(f"{prefix}_object_unit"))) or units
+        notification_interval = pm_config.get("notification_interval", 60)
+        rendered_config = {
+            "group": group,
+            "objects": objects,
+            "object_unit": units[0] if units else None,
+            "report_info": pm_config.get(f"{prefix}_report_info") or report_info,
+            # an omitted interval is 60 for the PM_OBJECT_KEYS groups, else the notification interval
+            "interval": pm_config.get(
+                f"{prefix}_interval", 60 if f"{prefix}_objects" in self.PM_OBJECT_KEYS else notification_interval
+            ),
+            "notification_interval": notification_interval,
+        }
+        if carriers:
+            rendered_config["carriers"] = carriers
+            rendered_config["period"] = pm_config.get("symbol_rssi_period")
+        if not self._set_config_from_template(
+            "oran_perf_measurement_group.xml",
+            f"ORAN Performance measurements ({group})",
+            rendered_config,
+            module="o-ran-performance-management",
+        ):
+            return False
+        return self._set_config_from_template(
+            "oran_perf_measurement_group_activate.xml",
+            f"ORAN Performance measurement activation ({group})",
+            rendered_config,
+            module="o-ran-performance-management",
+        )
 
     def get_perf_measurement_config(self, operational=False):
         """The RU's performance-measurement config ({} when unset); operational includes the state data."""

@@ -194,9 +194,18 @@ tdd: {pattern_upload: true, carrier_binding: true}   # optional; both default to
                               # session would recycle and re-provision endlessly.
 activation: {state: ACTIVE, tolerate_reply_timeout: true}   # optional; these are the defaults
 pm: {rx_window_objects: [RX_ON_TIME, RX_EARLY, RX_LATE], rx_window_interval: 60, notification_interval: 60}   # optional; applied with --ru_pm
-                              # also transceiver_objects, tx_objects, epe_objects
-                              # ([] turns a group off) and transceiver_interval,
-                              # tx_interval, epe_interval
+                              # <group>_objects ([] turns a group off) and
+                              # <group>_interval for rx_window, transceiver, tx,
+                              # epe, symbol_rssi, tssi, rssi, tx_antenna,
+                              # tx_output_power, ethernet and pim;
+                              # <group>_object_unit (tx_antenna, tx_output_power,
+                              # pim: one or a list by preference) and
+                              # <group>_report_info (symbol_rssi, tssi, rssi,
+                              # tx_antenna, tx_output_power, pim);
+                              # symbol_rssi_period (slots, the TDD period;
+                              # not written when unset). An omitted interval
+                              # is 60 for rx_window, transceiver, tx and epe,
+                              # notification_interval for the others
 ```
 
 `interface` is required even when the session acts as `hybrid-odu`:
@@ -331,7 +340,9 @@ per eAxC, `ru.epe-statistics.TEMPERATURE.PA1.average`,
 `ru.transceiver-stats.RX_POWER.1.min.value`. Several units of one
 measurement object therefore stay distinct samples; non-numeric leaves,
 leaves outside the module's namespace and the `multiple-*` batches of earlier
-intervals are skipped. The samples pass through `PmMetrics`' PM-job filter,
+intervals are skipped; the groups that list their results per interval
+instead (tssi, rssi, tx-antenna, tx-output-power, ethernet, pim) stream the
+latest interval. The samples pass through `PmMetrics`' PM-job filter,
 envelope and push queue exactly like the gNB metrics, so a PM job allowlists
 O-RU counters by name like any other metric. An entry the parser cannot name
 is skipped at DEBUG; the first notification of each connect cycle is logged
@@ -342,8 +353,8 @@ at INFO.
   bridge) with no flag of its own; `--ru_pm` makes the cycle step configure the
   O-RU: it writes and activates the measurement objects (two-phase, through
   the client) from the provision profile's optional `pm` section — object
-  lists and measurement intervals for the rx-window, transceiver, tx and epe
-  groups plus `notification_interval`, validated at startup, the
+  lists and measurement intervals per group plus `notification_interval`,
+  validated at startup, the
   notification interval never longer than any measurement interval since
   the batched `multiple-*` lists are not parsed — or the client's default
   set (rx-window only). An O-RU lists the measurement objects it supports in
@@ -354,11 +365,19 @@ at INFO.
   not rejected first. Transceiver objects are measured per `PORT_NUMBER`
   (minimum, maximum, latest), tx objects as RU-level counts, and epe objects
   as minimum, maximum and average with the object-unit (a hardware class)
-  left to the O-RU.
+  left to the O-RU. The symbol-rssi, tssi, rssi, tx-antenna,
+  tx-output-power and pim objects report minimum, maximum and average
+  (`<group>_report_info` in the profile, narrowed to what the O-RU
+  advertises) and ethernet objects counts. Where a group has several
+  object-units the first the O-RU advertises is written, in the profile's
+  `<group>_object_unit` order when given. symbol-rssi is configured for
+  `ALL-UL-SYMBOLS` only, on every rx-array-carrier.
   An O-RU exposing no capabilities gets the configured set: the client drops
   the objects it rejects and retries with the rest, and the bridge requests
   the set it converged on from the next cycle on, so the rejections happen
-  once per process.
+  once per process. Each group has its own edit. A group rejected without
+  naming an object is skipped while the rest are still configured, and is
+  requested again on the next cycle.
 - **Gate and failures.** `configure` runs only when the O-RU's yang-library
   advertises o-ran-performance-management (an O-RU's `<hello>` need not list
   it). That read is strict: a transport failure or reply timeout recycles the
@@ -497,11 +516,10 @@ runs alongside those loops.
 - **Performance pushing without a job**: O-RU samples go northbound only to PM
   jobs the SMO configured through the DU-facing NETCONF config; under
   `--profile ru` there is no such config, so the stream is parsed and logged,
-  not pushed. Only the rx-window, transceiver, tx and epe groups are ever
-  configured — the other groups an O-RU may advertise in
-  `measurement-capabilitites` are parsed when streamed, never written; a
-  rejected object name shared by two groups (`TEMPERATURE`) is dropped from
-  both; the edit does not touch `enable-file-upload`
+  not pushed. The shared-cell group and the symbol-rssi `CONFIGURED-SYMBOLS`
+  object are parsed when streamed, never written, and a frequency table is
+  requested only when the profile names `FREQUENCY_TABLE`, without bin-count or
+  bounds; the edits do not touch `enable-file-upload`
   (false by default, and absent from o-ran-performance-management 2021-03-22,
   whose O-RUs reject an edit that names it).
 - **Cell-driven carrier state**: the DU cell's administrative state does not

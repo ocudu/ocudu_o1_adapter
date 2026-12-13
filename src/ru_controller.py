@@ -29,7 +29,7 @@ from ncclient.transport import errors as transport_errors
 from ofh_config_builder import compute_frame_structure, compute_num_prb
 from peer_verification import known_hosts_ssh_config
 from rpc_log import add_rpc_log_argument, enable_rpc_log
-from ru_config import ROLE_SUDO, ROLES, RuConfig
+from ru_config import PM_GROUP_PREFIXES, ROLE_SUDO, ROLES, RuConfig
 from ru_pm_bridge import parse_measurement_stats, requested_pm_config, SKIP
 from ssh_algorithms import restrict_ssh_algorithms
 
@@ -147,8 +147,8 @@ if __name__ == "__main__":
     parser.add_argument(
         "--set_pm",
         action="store_true",
-        help="Activate the RU's performance measurements: every rx-window, transceiver, tx-stats and epe object "
-        "it advertises in measurement-capabilitites (the rx-window defaults when it advertises none)",
+        help="Activate the RU's performance measurements: every measurement object it advertises in "
+        "measurement-capabilitites (the rx-window defaults when it advertises none)",
     )
     parser.add_argument(
         "--get_pm",
@@ -364,7 +364,7 @@ if __name__ == "__main__":
                 print(json.dumps(active_alarm))
 
         if args.set_pm:
-            intervals = ("rx_window_interval", "transceiver_interval", "tx_interval", "epe_interval")
+            intervals = (f"{prefix}_interval" for prefix in PM_GROUP_PREFIXES)
             pm_config = dict.fromkeys((*intervals, "notification_interval"), args.pm_interval)
             pm_config = requested_pm_config(ru_controller, pm_config)
             if pm_config is not SKIP:

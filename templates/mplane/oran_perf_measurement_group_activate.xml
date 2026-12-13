@@ -1,0 +1,18 @@
+<!--
+SPDX-FileCopyrightText: Copyright (C) 2021-2026 Software Radio Systems Limited
+SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
+SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+-->
+
+<config xmlns="urn:ietf:params:xml:ns:netconf:base:1.0">
+<performance-measurement-objects xmlns="urn:o-ran:performance-management:1.0">
+{% for measurement_object in config.objects %}    <{{ config.group }}-measurement-objects>
+        <measurement-object>{{ measurement_object }}</measurement-object>
+{% for carrier in config.carriers %}        <per-rx-array-carrier-configuration>
+            <rx-array-carrier>{{ carrier }}</rx-array-carrier>
+            <active>true</active>
+        </per-rx-array-carrier-configuration>
+{% else %}        <active>true</active>
+{% endfor %}    </{{ config.group }}-measurement-objects>
+{% endfor %}</performance-measurement-objects>
+</config>

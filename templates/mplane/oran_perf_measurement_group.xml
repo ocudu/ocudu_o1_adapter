@@ -1,0 +1,25 @@
+<!--
+SPDX-FileCopyrightText: Copyright (C) 2021-2026 Software Radio Systems Limited
+SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
+SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+-->
+
+<config xmlns="urn:ietf:params:xml:ns:netconf:base:1.0">
+<performance-measurement-objects xmlns="urn:o-ran:performance-management:1.0">
+    <{{ config.group }}-measurement-interval>{{ config.interval }}</{{ config.group }}-measurement-interval>
+    <notification-interval>{{ config.notification_interval }}</notification-interval>
+{% for measurement_object in config.objects %}    <{{ config.group }}-measurement-objects>
+        <measurement-object>{{ measurement_object }}</measurement-object>
+{% if config.carriers %}        <object-unit>{{ config.object_unit }}</object-unit>
+{% for carrier in config.carriers %}        <per-rx-array-carrier-configuration>
+            <rx-array-carrier>{{ carrier }}</rx-array-carrier>
+{% if config.period %}            <period>{{ config.period }}</period>
+{% endif %}            <active>false</active>
+{% for report_info in config.report_info %}            <report-info>{{ report_info }}</report-info>
+{% endfor %}        </per-rx-array-carrier-configuration>
+{% endfor %}{% else %}        <active>false</active>
+{% if config.object_unit %}        <object-unit>{{ config.object_unit }}</object-unit>
+{% endif %}{% for report_info in config.report_info %}        <report-info>{{ report_info }}</report-info>
+{% endfor %}{% endif %}    </{{ config.group }}-measurement-objects>
+{% endfor %}</performance-measurement-objects>
+</config>
