@@ -36,7 +36,6 @@ class VesMessages:  # pylint: disable=too-many-instance-attributes
 
     _HEADERS = {"Content-Type": "application/json"}
     _NF_VENDOR = "Software Radio Systems"
-    _NF_VERSION = "25.04"
     _REPORTING_ENTITY = "ocududu"
     _NF_NAMING_CODE = "123"
     _POST_TIMEOUT = 10
@@ -78,6 +77,9 @@ class VesMessages:  # pylint: disable=too-many-instance-attributes
         self._source_name_pinned = bool(source_name)
         self.source_name = source_name or "ocududu"
         self.managed_element_id = None
+        # the gNB's version and build hash, as its version remote command reports them
+        self.software_version = "unknown"
+        self.build_hash = None
         # the NETCONF login of a requested registration, sent once the source name is known
         self._registration: Optional[tuple[str, str]] = None
 
@@ -96,6 +98,18 @@ class VesMessages:  # pylint: disable=too-many-instance-attributes
             return
         self.source_name = me_id
         if self._registration:
+            self._send_pnf_registration(*self._registration)
+
+    def set_software_version(self, software_version, build_hash):
+        """
+        Announces the gNB's version and build hash in the PNF registration: sends a requested registration again
+        when they change, so the SMO learns the version of a gNB that started, or was upgraded, after it.
+        """
+        if (software_version, build_hash) == (self.software_version, self.build_hash):
+            return
+        self.software_version = software_version
+        self.build_hash = build_hash
+        if self._registration and (self._source_name_pinned or self.managed_element_id is not None):
             self._send_pnf_registration(*self._registration)
 
     def send_pnf_registration(self, netconf_username, netconf_password):
@@ -129,7 +143,8 @@ class VesMessages:  # pylint: disable=too-many-instance-attributes
             nfNamingCode=self._NF_NAMING_CODE,
             username=netconf_username,
             password=netconf_password,
-            softwareVersion=self._NF_VERSION,
+            softwareVersion=self.software_version,
+            buildHash=self.build_hash,
             oamV4IpAddress=self.oam_ipv4_address,
             oamPort=self.oam_port,
             timeStamp=int(current_time.timestamp() * 1000000),
@@ -192,7 +207,6 @@ class VesMessages:  # pylint: disable=too-many-instance-attributes
             nfNamingCode=self._NF_NAMING_CODE,
             nfVendorName=self._NF_VENDOR,
             reportingEntityName=self._REPORTING_ENTITY,
-            softwareVersion=self._NF_VERSION,
             sourceName=self.source_name,
             sourceId="noIdea",
             sequence=self.sequence,
@@ -254,7 +268,6 @@ class VesMessages:  # pylint: disable=too-many-instance-attributes
             nfNamingCode=self._NF_NAMING_CODE,
             nfVendorName=self._NF_VENDOR,
             reportingEntityName=self._REPORTING_ENTITY,
-            softwareVersion=self._NF_VERSION,
             sourceName=self.source_name,
             sequence=self.sequence,
             oamV4IpAddress=self.oam_ipv4_address,

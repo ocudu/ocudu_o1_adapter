@@ -65,6 +65,14 @@ class AlarmId(IntEnum):
         "configurationOrCustomizationError",
     )
 
+    # the gNB reports an interface version (remote control, metrics) the adapter does not support
+    INTERFACE_VERSION_MISMATCH = (
+        1006,
+        AlarmType.PROCESSING,
+        AlarmSeverity.MAJOR,
+        "versionMismatch",
+    )
+
     # Alarm ID range 2000-2999 reserved for 3GPP alarms
     AMF_CONNECTION_LOSS = (
         2001,

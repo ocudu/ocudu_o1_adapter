@@ -20,15 +20,11 @@ import aiohttp
 
 from alarm_defs import AlarmId
 from alarm_manager import AlarmManager
+from interface_versions import InterfaceVersions
 from metrics_monitor import MetricsMonitor
 from netconf_to_yaml import active_job_ids
 from pm_files import PmFiles
 from state import AppState
-
-# Version (major, minor) of the gNB JSON metrics this adapter is written for, reported by the gNB in its
-# metrics_subscribe response: the major version must match (a different one renamed or removed fields),
-# the minor one is the oldest supported (a later one only added fields).
-SUPPORTED_METRICS_VERSION = (1, 0)
 
 # 1:1 gNB scalar -> 3GPP KPI rename + rescale (TS 28.554). Aggregated KPIs live in
 # _derived_kpis. Note: spec §6.4.2 spells "VirtualResUtilization" as "VirtualResUtilizaiton";
@@ -159,30 +155,6 @@ def _flatten_metrics(data: dict) -> list:
     return out
 
 
-def _check_metrics_version(result: Any) -> None:
-    """Compare the metrics version reported in the gNB's metrics_subscribe response with the supported one."""
-    version = result.get("metrics_version") if isinstance(result, dict) else None
-    if not isinstance(version, str):
-        logging.warning("gNB does not report a metrics version, assuming a gNB older than metrics versioning")
-        return
-    try:
-        major, minor = (int(v) for v in version.split("."))
-    except ValueError:
-        logging.warning("gNB metrics version %s is not of the form major.minor", version)
-        return
-    expected_major, min_minor = SUPPORTED_METRICS_VERSION
-    if major != expected_major or minor < min_minor:
-        logging.warning(
-            "gNB metrics version %s is not supported (%d.%d or later %d.x expected): metrics may be missing or misread",
-            version,
-            expected_major,
-            min_minor,
-            expected_major,
-        )
-        return
-    logging.info("gNB metrics version %s", version)
-
-
 class PmMetrics:
     """Processes gNB WS metric payloads and O-RU samples, and pushes PM envelopes to stream targets or PM files."""
 
@@ -194,12 +166,14 @@ class PmMetrics:
         pm_files: Optional[PmFiles] = None,
         metrics_monitor: Optional[MetricsMonitor] = None,
         alarm_mgr: Optional[AlarmManager] = None,
+        interface_versions: Optional[InterfaceVersions] = None,
     ):
         self._state = state
         self._profile = profile
         self._pm_files = pm_files
         self._metrics_monitor = metrics_monitor
         self._alarm_mgr = alarm_mgr
+        self._interface_versions = interface_versions or InterfaceVersions(alarm_mgr)
         self._loop: Optional[asyncio.AbstractEventLoop] = None  # bound by run_pusher
 
     def bind_loop(self) -> None:
@@ -253,7 +227,8 @@ class PmMetrics:
             return
         if self._alarm_mgr:
             self._alarm_mgr.clear_alarm(AlarmId.METRICS_SUBSCRIPTION_FAILURE, message="gNB accepted metrics_subscribe")
-        _check_metrics_version(reply.get("result"))
+        result = reply.get("result")
+        self._interface_versions.check("metrics", result.get("metrics_version") if isinstance(result, dict) else None)
 
     def handle_ru_metrics(self, metrics: list) -> None:
         """Stream O-RU metric samples through the PM-job filter and push queue.

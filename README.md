@@ -145,6 +145,22 @@ ManagedElement id:
 $ python3 src/o1_adapter.py --registration --oam_ipv4_address 192.0.2.10 --oam_port 30830 --source_name du1
 ```
 
+The registration carries the gNB's version as `softwareVersion` and its build hash as `buildHash` in the
+`additionalFields`, as the gNB's `version` remote command reports them. Until the gNB answers, or with a gNB older than
+that command, `softwareVersion` is `unknown`. When they change, e.g. after a gNB upgrade, the adapter registers again.
+
+### Interface versions
+
+The adapter is written for given versions (MAJOR.MINOR) of the gNB's remote control and metrics interfaces, see
+`interface_versions.h` in OCUDU and `SUPPORTED_VERSIONS` in `src/interface_versions.py`. On every Websocket connection
+it reads the remote control version from the gNB's `version` command and the metrics version from its
+`metrics_subscribe` response. A different major version, or an older minor version than the supported one, raises
+alarm 1006 `INTERFACE_VERSION_MISMATCH` (MAJOR), e.g. after the gNB was upgraded without the adapter. A gNB older than
+the versioning reports no version: the adapter logs a warning and raises no alarm.
+
+The adapter sends its remote control version in the `version` field of the commands that carry parameters, so a gNB of
+another major version rejects them instead of misreading them.
+
 ### Adapter component profiles
 
 The adapter ships templates for the following gNB split components: `gnb.yaml`, `cu.yaml`, `cucp.yaml`, `cuup.yaml` and `du.yaml`. Select one with `--profile`, e.g.:

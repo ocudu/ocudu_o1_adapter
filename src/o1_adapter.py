@@ -33,6 +33,7 @@ from ncclient.transport.errors import AuthenticationError, SessionCloseError, SS
 from alarm_defs import ALARM_DEFINITIONS, AlarmId
 from alarm_manager import AlarmEvent, AlarmManager
 from config_manager import ConfigManager
+from interface_versions import InterfaceVersions
 from metrics_monitor import MetricsMonitor, MetricsThresholds
 from mplane_session import du_facing_loops_enabled, MplaneSession
 from password_files import read_password_files
@@ -40,7 +41,7 @@ from peer_verification import add_peer_verification_arguments, setup_peer_verifi
 from pm_files import PmFiles
 from pm_metrics import PmMetrics
 from ptp_monitor import ptp_health_checker_consumer, ptp_log_monitor
-from remote_commands import fail_ws_replies, QUIT_COMMAND, resolve_ws_reply, session_start_command
+from remote_commands import fail_ws_replies, query_gnb_version, QUIT_COMMAND, resolve_ws_reply, session_start_command
 from rpc_log import add_rpc_log_argument, enable_rpc_log
 from ru_config import ROLE_SUDO, ROLES
 from ru_fm_bridge import RuFaultBridge
@@ -231,7 +232,7 @@ async def netconf_main(  # pylint: disable=too-many-arguments,too-many-positiona
         await asyncio.sleep(RETRY_INTERVAL)
 
 
-async def _run_ws_session(ws, state: AppState, pm_metrics: PmMetrics):
+async def _run_ws_session(ws, state: AppState, pm_metrics: PmMetrics, interface_versions, ves_messages):
     """Drive one WS connection's sender/receiver/keepalive tasks until one of them exits."""
     logging.debug(f"Clearing {state.ws_send_queue.qsize()} pending WS messages")
     while not state.ws_send_queue.empty():
@@ -240,6 +241,7 @@ async def _run_ws_session(ws, state: AppState, pm_metrics: PmMetrics):
     fail_ws_replies(state.ws_replies)
 
     state.ws_send_queue.put_nowait(session_start_command(state))
+    version_task = asyncio.create_task(query_gnb_version(state, interface_versions, ves_messages))
 
     # Sender task: push messages from queue to WS
     async def sender():
@@ -274,6 +276,7 @@ async def _run_ws_session(ws, state: AppState, pm_metrics: PmMetrics):
     tasks = [asyncio.create_task(sender()), asyncio.create_task(receiver()), asyncio.create_task(keepalive())]
     done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
 
+    pending.add(version_task)
     for task in pending:
         task.cancel()
 
@@ -287,7 +290,8 @@ async def _run_ws_session(ws, state: AppState, pm_metrics: PmMetrics):
             raise exc
 
 
-async def ws_handler(state: AppState, args, alarm_mgr, pm_metrics: PmMetrics):
+# pylint: disable-next=too-many-arguments,too-many-positional-arguments
+async def ws_handler(state: AppState, args, alarm_mgr, pm_metrics: PmMetrics, interface_versions, ves_messages):
     """WebSocket handler main loop."""
     while True:
         try:
@@ -303,7 +307,7 @@ async def ws_handler(state: AppState, args, alarm_mgr, pm_metrics: PmMetrics):
                     AlarmId.REMOTE_CONTROL_CONNECTION_LOSS,
                     message="WS connection restored",
                 )
-                await _run_ws_session(ws, state, pm_metrics)
+                await _run_ws_session(ws, state, pm_metrics, interface_versions, ves_messages)
 
         except (
             OSError,
@@ -349,7 +353,7 @@ def load_ru_provisioning(arg_parser, args):
     return config
 
 
-async def orchestrator(args, alarm_mgr, ves_messages):
+async def orchestrator(args, alarm_mgr, ves_messages):  # pylint: disable=too-many-locals
     """Orchestrator: run NETCONF + WebSocket tasks."""
     # Create shared state
     state = AppState(profile=args.profile)
@@ -376,7 +380,8 @@ async def orchestrator(args, alarm_mgr, ves_messages):
             fh_late_percent=args.metrics_fh_late_percent,
         ),
     )
-    pm_metrics = PmMetrics(state, args.profile, pm_files, metrics_monitor, alarm_mgr)
+    interface_versions = InterfaceVersions(alarm_mgr)
+    pm_metrics = PmMetrics(state, args.profile, pm_files, metrics_monitor, alarm_mgr, interface_versions)
     if mplane_session:
         # registered first: start-up step 16 retrieves the O-RU information
         # before the O-RU is configured (O-RAN WG4 M-plane specification, Figure 6.1-1)
@@ -427,7 +432,11 @@ async def orchestrator(args, alarm_mgr, ves_messages):
         ),
         ru_forwarder.run() if ru_forwarder else asyncio.sleep(0),
         mplane_session.run() if mplane_session else asyncio.sleep(0),
-        ws_handler(state, args, alarm_mgr, pm_metrics) if run_ws_handler else asyncio.sleep(0),
+        (
+            ws_handler(state, args, alarm_mgr, pm_metrics, interface_versions, ves_messages)
+            if run_ws_handler
+            else asyncio.sleep(0)
+        ),
         pm_metrics.run_pusher(),
         pm_files.run() if pm_files else asyncio.sleep(0),
         ptp_log_monitor(args.ptp_log, state.ptp_stats_queue) if args.ptp_log else asyncio.sleep(0),

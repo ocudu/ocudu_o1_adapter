@@ -34,12 +34,15 @@
                 "connectionTimeout": "20000",
                 "maxConnectionAttempts": "100",
                 "username": {{ username | tojson }},
+                {%- if buildHash %}
+                "buildHash": {{ buildHash | tojson }},
+                {%- endif %}
                 "tcpOnly": "false"
             },
             "vendorName": "{{ nfVendorName }}",
             "pnfRegistrationFieldsVersion": "2.1",
             "oamV4IpAddress": "{{ oamV4IpAddress }}",
-            "softwareVersion": "{{ softwareVersion }}"
+            "softwareVersion": {{ softwareVersion | tojson }}
         }
     }
 }
