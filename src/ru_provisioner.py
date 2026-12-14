@@ -163,7 +163,7 @@ class RuProvisioner:  # pylint: disable=too-few-public-methods,too-many-instance
             "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
 
-    def provision(self, ru_config):  # pylint: disable=too-many-branches,too-many-return-statements,too-many-statements
+    def provision(self, ru_config):  # pylint: disable=too-many-return-statements
         """Provision the O-RU, activating carriers only once sync is LOCKED.
 
         Suitable for MplaneSession.register_cycle_handler (registered right
@@ -182,35 +182,8 @@ class RuProvisioner:  # pylint: disable=too-few-public-methods,too-many-instance
         self._last_sync_state = None
         self._record(PHASE_PROVISIONING)
         try:
-            if self._config_wait_until is None:
-                self._config_wait_until = time.monotonic() + self.config_wait_timeout_s
-                if self.app_state is not None and self.app_state.ru_carriers_held is None:
-                    logging.info("Waiting for the NETCONF config before provisioning: the cells may be energy saving")
-            while self.app_state is not None and self.app_state.ru_carriers_held is None:
-                # Adapter start: until the energy-saving state is read, provisioning could wake carriers
-                # that are down for it. The session feeds supervision meanwhile; a dead one recycles.
-                if not ru_config.netconf_manager.connected:
-                    raise ConnectionError("M-plane session closed while waiting for the NETCONF config")
-                if time.monotonic() >= self._config_wait_until:
-                    # A serving cell must not stay without carriers for the whole outage. Carriers woken
-                    # here go back down once the config arrives (ConfigManager._reapply_energy_saving).
-                    logging.warning(
-                        "No NETCONF config within %ss; provisioning without the energy-saving state",
-                        self.config_wait_timeout_s,
-                    )
-                    break
-                time.sleep(1)
-            held = self.app_state is not None and bool(self.app_state.ru_carriers_held)
-            carriers = [carrier for _, carrier in ru_config.get_array_carriers(strict=True)] if held else []
-            if carriers:
-                # The O-RU kept its configuration (a reconnect, or a reboot from a persisted startup
-                # datastore), and a SLEEP carrier would reject the carrier edits anyway. Only carriers
-                # restored ACTIVE are put down again.
-                if any(carrier.get("active") == "ACTIVE" for carrier in carriers):
-                    logging.warning("O-RU carriers came back ACTIVE while held for energy saving; deactivating")
-                    ru_config.set_array_carriers_active("INACTIVE")
-                logging.info("O-RU carriers held down for energy saving; provisioning skipped")
-                self._record(PHASE_ENERGY_SAVING, ru_config.get_array_carriers_state(strict=True))
+            held = self._wait_for_energy_saving_state(ru_config)
+            if held and self._keep_held_carriers_down(ru_config):
                 return None
             config = self._resolve_interface(ru_config)
             if config is None:
@@ -266,6 +239,49 @@ class RuProvisioner:  # pylint: disable=too-few-public-methods,too-many-instance
             )
             self._record(PHASE_REJECTED)
         return None
+
+    def _wait_for_energy_saving_state(self, ru_config):
+        """Return whether the O-RU carriers are held down for energy saving.
+
+        Adapter start: until the energy-saving state is read, provisioning could wake carriers
+        that are down for it. Only the first cycle waits, for at most config_wait_timeout_s.
+        The session feeds supervision meanwhile; a dead one recycles.
+        """
+        if self._config_wait_until is None:
+            self._config_wait_until = time.monotonic() + self.config_wait_timeout_s
+            if self.app_state is not None and self.app_state.ru_carriers_held is None:
+                logging.info("Waiting for the NETCONF config before provisioning: the cells may be energy saving")
+        while self.app_state is not None and self.app_state.ru_carriers_held is None:
+            if not ru_config.netconf_manager.connected:
+                raise ConnectionError("M-plane session closed while waiting for the NETCONF config")
+            if time.monotonic() >= self._config_wait_until:
+                # A serving cell must not stay without carriers for the whole outage. Carriers woken
+                # here go back down once the config arrives (ConfigManager._reapply_energy_saving).
+                logging.warning(
+                    "No NETCONF config within %ss; provisioning without the energy-saving state",
+                    self.config_wait_timeout_s,
+                )
+                break
+            time.sleep(1)
+        return self.app_state is not None and bool(self.app_state.ru_carriers_held)
+
+    def _keep_held_carriers_down(self, ru_config):
+        """Skip provisioning if the O-RU still has its held carriers; return whether the cycle is done.
+
+        The O-RU kept its configuration (a reconnect, or a reboot from a persisted startup
+        datastore), and a SLEEP carrier would reject the carrier edits anyway. Only carriers
+        restored ACTIVE are put down again. An O-RU that lost its carriers (a reboot without a
+        persisted datastore) is not done: provision() pushes the config without activating it.
+        """
+        carriers = [carrier for _, carrier in ru_config.get_array_carriers(strict=True)]
+        if not carriers:
+            return False
+        if any(carrier.get("active") == "ACTIVE" for carrier in carriers):
+            logging.warning("O-RU carriers came back ACTIVE while held for energy saving; deactivating")
+            ru_config.set_array_carriers_active("INACTIVE")
+        logging.info("O-RU carriers held down for energy saving; provisioning skipped")
+        self._record(PHASE_ENERGY_SAVING, ru_config.get_array_carriers_state(strict=True))
+        return True
 
     def _resolve_interface(self, ru_config):
         """The config to push this cycle, its processing element bound to the VLAN interface.
