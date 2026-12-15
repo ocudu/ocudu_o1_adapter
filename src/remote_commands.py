@@ -150,4 +150,5 @@ async def query_gnb_version(state, interface_versions: InterfaceVersions, ves_me
     result = result if isinstance(result, dict) and "error" not in reply else {}
     interface_versions.check("remote_control", result.get("remote_control_version"))
     if result.get("app_version"):
-        ves_messages.set_software_version(result["app_version"], result.get("build_hash"))
+        # off the event loop: the PNF registration it may send waits up to the VES POST timeout
+        await asyncio.to_thread(ves_messages.set_software_version, result["app_version"], result.get("build_hash"))

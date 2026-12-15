@@ -166,14 +166,13 @@ class PmMetrics:
         pm_files: Optional[PmFiles] = None,
         metrics_monitor: Optional[MetricsMonitor] = None,
         alarm_mgr: Optional[AlarmManager] = None,
-        interface_versions: Optional[InterfaceVersions] = None,
     ):
         self._state = state
         self._profile = profile
         self._pm_files = pm_files
         self._metrics_monitor = metrics_monitor
         self._alarm_mgr = alarm_mgr
-        self._interface_versions = interface_versions or InterfaceVersions(alarm_mgr)
+        self.interface_versions = InterfaceVersions(alarm_mgr)
         self._loop: Optional[asyncio.AbstractEventLoop] = None  # bound by run_pusher
 
     def bind_loop(self) -> None:
@@ -228,7 +227,7 @@ class PmMetrics:
         if self._alarm_mgr:
             self._alarm_mgr.clear_alarm(AlarmId.METRICS_SUBSCRIPTION_FAILURE, message="gNB accepted metrics_subscribe")
         result = reply.get("result")
-        self._interface_versions.check("metrics", result.get("metrics_version") if isinstance(result, dict) else None)
+        self.interface_versions.check("metrics", result.get("metrics_version") if isinstance(result, dict) else None)
 
     def handle_ru_metrics(self, metrics: list) -> None:
         """Stream O-RU metric samples through the PM-job filter and push queue.
