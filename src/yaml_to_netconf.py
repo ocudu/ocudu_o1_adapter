@@ -35,7 +35,8 @@ the seed that matches the split. Inverted:
     area, the extension's scalars, rrc, security and xnap timers, and mobility: report configs, an NRCellCU
     per cell of this gNB with its NRCellRelations, and the cells of other gNBs as ExternalNRCellCU objects of
     an ExternalGNBCUCPFunction with their NRFrequency
-  - GNBCUUPFunction: PLMNs, the E1 / NG-U / F1-U endpoints (incl. the GTP-U ports and no_core), test_mode
+  - GNBCUUPFunction: PLMNs, the E1 / NG-U / F1-U endpoints (incl. the GTP-U ports, no_core and the NG-U GTP-U
+    tuning), warn_on_drop, test_mode
   - e2, log, pcap, metrics and the flat sections in _FLAT_SECTIONS, each routed back to the function
     extension the forward path reads it from
   - expert_execution.threads.lower_phy onto the DU's ocudu_expert_execution_extensions; the rest of
@@ -60,11 +61,12 @@ import yaml
 import seed_check
 from netconf_to_yaml import OFH_COMPRESSION_METHODS
 from seed_cucp import overlay_cucp
+from seed_cuup import _overlay_cuup_plmns, overlay_cuup
 from seed_xml import (
-    _bind_addr,
     _ensure_list,
     _merge,
     _overlay_endpoint,
+    _overlay_f1u,
     _scalar_to_text,
     _sd_to_hex,
     _split_plmn,
@@ -374,79 +376,13 @@ def _overlay_du_f1(yaml_cfg, gnbdu, written):
 
     f1u = yaml_cfg.get("f1u") or {}
     if f1u:
-        attrs = _overlay_endpoint(gnbdu, "EP_F1U", written, _bind_addr(f1u, "f1u"))
-        ports = {key: f1u[key] for key in ("bind_port", "peer_port") if key in f1u}
-        if ports and attrs is not None:
-            if isinstance(attrs.get("ocudu_ep_f1u_extensions"), dict):
-                _merge(attrs, "ocudu_ep_f1u_extensions", ports, written)
-            else:
-                logging.warning("Scaffold EP_F1U has no ocudu_ep_f1u_extensions; dropping %s", ", ".join(ports))
+        _overlay_f1u(gnbdu, f1u, written)
         for key in f1u:
             if key not in ("socket", "bind_port", "peer_port"):
                 logging.warning("Ignoring f1u.%s: the forward path renders socket and the GTP-U ports only", key)
 
 
 # pylint: disable=too-many-locals,too-many-branches
-def _overlay_cuup_plmns(gnbcuup, plmn_list, written):
-    """The CU-UP's pLMNInfoList: one entry per PLMN, each with the slice keys of the scaffold's first entry
-    (the list is keyed by mcc/mnc/sd/sst; the forward path renders the distinct PLMNs)."""
-    attrs = gnbcuup.setdefault("attributes", {})
-    template = next(iter(_ensure_list(attrs.get("pLMNInfoList"))), None)
-    if template is None:
-        logging.warning("Scaffold GNBCUUPFunction has no pLMNInfoList; dropping cu_up.plmn_list")
-        return
-    entries = []
-    for plmn in plmn_list:
-        split = _split_plmn(plmn)
-        if split is None:
-            logging.warning('cu_up.plmn_list entry %r is not an unambiguous string; quote it (e.g. - "00101")', plmn)
-            continue
-        entries.append(dict(copy.deepcopy(template), mcc=split[0], mnc=split[1]))
-    if entries:
-        _write(attrs, "pLMNInfoList", entries, written)
-
-
-def overlay_cuup(cu_up, gnbcuup, written, ngu_default_bind="127.0.0.1"):
-    """Overlay the cu_up block of a srsRAN YAML config onto a scaffold GNBCUUPFunction element, in place."""
-    e1ap = cu_up.get("e1ap") or {}
-    if e1ap:
-        # The adapter renders e1ap as a 'gateways' list; a hand-written CU-UP YAML uses the flat form.
-        gateway = (e1ap.get("gateways") or [e1ap])[0]
-        _overlay_endpoint(gnbcuup, "EP_E1", written, gateway.get("bind_addrs"), gateway.get("addrs"))
-
-    ngu = cu_up.get("ngu") or {}
-    if ngu:  # no remoteAddress: the N3/NG-U peer (UPF) is signalled by the core
-        bind = _bind_addr(ngu, "ngu") if ngu.get("socket") else ngu_default_bind
-        attrs = _overlay_endpoint(gnbcuup, "EP_NgU", written, bind)
-        if "no_core" in ngu and attrs is not None:
-            attrs.setdefault("ocudu_ep_ngu_extensions", {"@xmlns": "urn:ocudu-gnbcuupfunction-extension:1.0"})
-            _merge(attrs, "ocudu_ep_ngu_extensions", {"no_core": ngu["no_core"]}, written)
-
-    f1u = cu_up.get("f1u") or {}
-    if f1u:  # no remoteAddress either: the F1-U peer is learned via F1AP signaling
-        attrs = _overlay_endpoint(gnbcuup, "EP_F1U", written, _bind_addr(f1u, "f1u"))
-        ports = {key: f1u[key] for key in ("bind_port", "peer_port") if key in f1u}
-        if ports and attrs is not None:
-            # The ports live in an OCUDU extension container, which carries its own namespace: only
-            # overlay them when the scaffold already declares it, never invent an unnamespaced one.
-            if isinstance(attrs.get("ocudu_ep_f1u_extensions"), dict):
-                _merge(attrs, "ocudu_ep_f1u_extensions", ports, written)
-            else:
-                logging.warning("Scaffold EP_F1U has no ocudu_ep_f1u_extensions; dropping %s", ", ".join(ports))
-
-    test_mode = cu_up.get("test_mode")
-    if test_mode:
-        ext = gnbcuup.get("ocudu_gnbcuupfunction_extensions")
-        if isinstance(ext, dict):
-            _merge(ext, "ocudu_gnbcuupfunction_testmode_extensions", test_mode, written)
-        else:
-            logging.warning("Scaffold GNBCUUPFunction has no extension container; dropping cu_up.test_mode")
-
-    for key in cu_up:
-        if key not in ("plmn_list", "e1ap", "ngu", "f1u", "test_mode"):
-            logging.warning("Ignoring unrecognised cu_up key %r", key)
-
-
 def _function_extensions(managed_element):
     """Yield each present function's OCUDU extension container, in forward-path (DU, CU-CP, CU-UP) order."""
     for func_key, ext_key in _FUNCTION_EXTENSIONS:

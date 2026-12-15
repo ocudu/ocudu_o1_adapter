@@ -5,6 +5,9 @@
 -#}
 {% if cuup_config %}
 cu_up:
+{% if cuup_config.warn_on_drop is defined %}
+  warn_on_drop: {{ cuup_config.warn_on_drop }}
+{% endif %}
 {% if cuup_config.plmn_list is defined %}
   plmn_list:
 {% for plmn in cuup_config.plmn_list %}    - "{{ plmn }}"
@@ -14,6 +17,11 @@ cu_up:
   ngu:
 {% if cuup_config.ngu.no_core is defined %}
     no_core: {{ cuup_config.ngu.no_core }}
+{% endif %}
+{% if cuup_config.ngu.gtpu is defined %}
+    gtpu:
+{% for key, value in cuup_config.ngu.gtpu.items() %}      {{ key }}: {{ value }}
+{% endfor %}
 {% endif %}
     socket:
 {% for s in cuup_config.ngu.socket %}      - bind_addr: {{ s.bind_addr }}

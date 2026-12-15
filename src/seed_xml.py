@@ -132,3 +132,16 @@ def _bind_addr(block, name):
     if len(sockets) > 1:
         logging.warning("cu_up.%s has %d sockets; only the first one maps onto the endpoint", name, len(sockets))
     return sockets[0].get("bind_addr") if sockets else None
+
+
+def _overlay_f1u(function, f1u, written):
+    """Overlay an f1u block (socket bind address, GTP-U ports) onto the function's EP_F1U."""
+    attrs = _overlay_endpoint(function, "EP_F1U", written, _bind_addr(f1u, "f1u"))
+    ports = {key: f1u[key] for key in ("bind_port", "peer_port") if key in f1u}
+    if ports and attrs is not None:
+        # The ports live in an OCUDU extension container, which carries its own namespace: only
+        # overlay them when the scaffold already declares it, never invent an unnamespaced one.
+        if isinstance(attrs.get("ocudu_ep_f1u_extensions"), dict):
+            _merge(attrs, "ocudu_ep_f1u_extensions", ports, written)
+        else:
+            logging.warning("Scaffold EP_F1U has no ocudu_ep_f1u_extensions; dropping %s", ", ".join(ports))

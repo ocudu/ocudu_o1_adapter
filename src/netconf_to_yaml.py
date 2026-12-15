@@ -782,7 +782,7 @@ def extract_cucp_config(raw_config, du_cells=None):
 
 
 def extract_cuup_config(raw_config):
-    """Build the cu_up subtree (plmn_list, e1ap, ngu/f1u sockets, test_mode) from GNBCUUPFunction."""
+    """Build the cu_up subtree (plmn_list, e1ap, ngu/f1u sockets, warn_on_drop, test_mode) from GNBCUUPFunction."""
     cuup_config: Dict[str, Any] = {}
     try:
         nc_cuup = raw_config["data"]["ManagedElement"]["GNBCUUPFunction"]
@@ -826,8 +826,15 @@ def extract_cuup_config(raw_config):
                 cuup_config[key]["bind_port"] = ports["bind_port"]
             if "peer_port" in ports:
                 cuup_config[key]["peer_port"] = ports["peer_port"]
+        # NG-U GTP-U tuning (OCUDU EP_NgU extension), mapped 1:1 to cu_up.ngu.gtpu.
+        if ep == "EP_NgU":
+            gtpu = (attrs.get("ocudu_ep_ngu_extensions") or {}).get("gtpu")
+            if gtpu:
+                cuup_config[key]["gtpu"] = {k: v for k, v in gtpu.items() if not k.startswith("@")}
 
     cuup_ext = nc_cuup.get("ocudu_gnbcuupfunction_extensions") or {}
+    if "warn_on_drop" in cuup_ext:
+        cuup_config["warn_on_drop"] = cuup_ext["warn_on_drop"]
     test_mode = cuup_ext.get("ocudu_gnbcuupfunction_testmode_extensions")
     if test_mode:
         cuup_config["test_mode"] = test_mode
