@@ -126,17 +126,17 @@ def _overlay_endpoint(function, ep_key, written, bind_addr=None, peer_addr=None)
     return attrs
 
 
-def _bind_addr(block, name):
+def _bind_addr(block, path):
     """Return the bind address of an ngu/f1u socket list; an EP_* endpoint carries exactly one."""
     sockets = block.get("socket") or []
     if len(sockets) > 1:
-        logging.warning("cu_up.%s has %d sockets; only the first one maps onto the endpoint", name, len(sockets))
+        logging.warning("%s has %d sockets; only the first one maps onto the endpoint", path, len(sockets))
     return sockets[0].get("bind_addr") if sockets else None
 
 
-def _overlay_f1u(function, f1u, written):
-    """Overlay an f1u block (socket bind address, GTP-U ports) onto the function's EP_F1U."""
-    attrs = _overlay_endpoint(function, "EP_F1U", written, _bind_addr(f1u, "f1u"))
+def _overlay_f1u(function, f1u, path, written):
+    """Overlay the f1u block at YAML path `path` (socket bind address, GTP-U ports) onto EP_F1U."""
+    attrs = _overlay_endpoint(function, "EP_F1U", written, _bind_addr(f1u, path))
     ports = {key: f1u[key] for key in ("bind_port", "peer_port") if key in f1u}
     if ports and attrs is not None:
         # The ports live in an OCUDU extension container, which carries its own namespace: only

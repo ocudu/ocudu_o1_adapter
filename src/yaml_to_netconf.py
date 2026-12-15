@@ -376,7 +376,7 @@ def _overlay_du_f1(yaml_cfg, gnbdu, written):
 
     f1u = yaml_cfg.get("f1u") or {}
     if f1u:
-        _overlay_f1u(gnbdu, f1u, written)
+        _overlay_f1u(gnbdu, f1u, "f1u", written)
         for key in f1u:
             if key not in ("socket", "bind_port", "peer_port"):
                 logging.warning("Ignoring f1u.%s: the forward path renders socket and the GTP-U ports only", key)

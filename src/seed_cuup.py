@@ -40,7 +40,7 @@ def overlay_cuup(cu_up, gnbcuup, written, ngu_default_bind="127.0.0.1"):
 
     ngu = cu_up.get("ngu") or {}
     if ngu:  # no remoteAddress: the N3/NG-U peer (UPF) is signalled by the core
-        bind = _bind_addr(ngu, "ngu") if ngu.get("socket") else ngu_default_bind
+        bind = _bind_addr(ngu, "cu_up.ngu") if ngu.get("socket") else ngu_default_bind
         attrs = _overlay_endpoint(gnbcuup, "EP_NgU", written, bind)
         ngu_ext = {key: ngu[key] for key in ("no_core", "gtpu") if key in ngu}
         if ngu_ext and attrs is not None:
@@ -49,7 +49,7 @@ def overlay_cuup(cu_up, gnbcuup, written, ngu_default_bind="127.0.0.1"):
 
     f1u = cu_up.get("f1u") or {}
     if f1u:  # no remoteAddress either: the F1-U peer is learned via F1AP signaling
-        _overlay_f1u(gnbcuup, f1u, written)
+        _overlay_f1u(gnbcuup, f1u, "cu_up.f1u", written)
 
     ext = gnbcuup.get("ocudu_gnbcuupfunction_extensions")
     if "warn_on_drop" in cu_up:
