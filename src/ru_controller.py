@@ -213,7 +213,10 @@ if __name__ == "__main__":
     # Carrier activation
     parser.add_argument("--activate_carriers", action="store_true", help="Whether to apply Tx/Rx carriers are active")
     parser.add_argument(
-        "--carrier_state", choices=["ACTIVE", "INACTIVE"], default="ACTIVE", help="Whether Tx/Rx carriers are active"
+        "--carrier_state",
+        choices=["ACTIVE", "SLEEP", "INACTIVE"],
+        default="ACTIVE",
+        help="State to set the Tx/Rx carriers to; SLEEP needs ACTIVE carriers",
     )
 
     # Supervision watchdog keep-alive
@@ -441,8 +444,14 @@ if __name__ == "__main__":
             ):
                 logging.error("O-RU did not reach sync-state LOCKED; skipping carrier activation")
                 sys.exit(1)
-            carrier_activation_config = {"state": args.carrier_state}
-            ru_controller.set_oran_uplane_carrier_active(carrier_activation_config)
+            if args.set_carriers or args.dry_run:
+                # the default layout --set_carriers writes; a dry run cannot read the O-RU's carriers
+                ru_controller.set_oran_uplane_carrier_active({"state": args.carrier_state})
+            elif ru_controller.get_array_carriers(strict=True):
+                ru_controller.set_array_carriers_active(args.carrier_state)
+            else:
+                logging.error("The O-RU has no array carriers; provision it first")
+                sys.exit(1)
             if args.wait_carriers_ready and args.carrier_state == "ACTIVE" and not args.dry_run:
                 receipt = ru_controller.wait_for_carriers_ready(timeout_s=args.wait_carriers_ready)
                 summary = (  # pylint: disable=invalid-name

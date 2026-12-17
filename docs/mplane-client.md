@@ -254,6 +254,11 @@ The CLI verifies the O-RU's SSH host key against `--known-hosts` (default
 ./ru_controller.py --host <ru> ... --activate_carriers --carrier_state ACTIVE \
     --wait-sync-locked 300 --wait-carriers-ready 60
 
+# put the active carriers to sleep (energy saving) and wake them up again; without
+# --set_carriers, --activate_carriers switches the carriers the O-RU already has
+./ru_controller.py --host <ru> ... --activate_carriers --carrier_state SLEEP
+./ru_controller.py --host <ru> ... --activate_carriers --carrier_state ACTIVE --wait-carriers-ready 120
+
 # keep the supervision session alive / configure PM / list the active alarms
 ./ru_controller.py --host <ru> ... --supervise
 ./ru_controller.py --host <ru> ... --set_pm
@@ -275,7 +280,7 @@ primary evidence when a real O-RU rejects or ignores something.
 
 ## Known limits
 
-- The CLI drives the default eAxC layout; alternative port layouts and
+- The CLI provisions the default eAxC layout; alternative port layouts and
   explicit endpoint names are library-level parameters of
   `set_full_config()`.
 - Writable o-ran-sync configuration is attempted only on demand
